@@ -1052,7 +1052,10 @@ the current repo and PR.
 ## GitLab
 
 Merge requests are reviewed the same way pull requests are: the provider is
-picked from the `origin` remote, so a `gitlab.com` checkout just works.
+picked from the remote the review anchors to, so a `gitlab.com` checkout just
+works. With several remotes that is the one whose URL is the review's repo
+(a canonical `upstream` over a fork's `origin`), else upstream > github >
+origin; `scm.base_remote` pins it.
 
 ```lua
 require("review_mode").setup({
@@ -1062,7 +1065,7 @@ require("review_mode").setup({
 ```
 
 Requirements: `glab`, authenticated for the project's host. `auto` reads the
-host of `git remote get-url origin` — anything containing `gitlab`, or listed in
+host of the anchor remote's URL — anything containing `gitlab`, or listed in
 `gitlab_hosts`, is GitLab. `glab` is always pointed at that host (the MR's web
 URL once it is known): `--repo https://<host>/<group>/<project>` and `glab api
 --hostname <host>`, so a self-hosted instance is never mistaken for gitlab.com.
@@ -1126,7 +1129,7 @@ PR whose head is not checked out.
 Everything else is what it always was: the changed-file list, hunk navigation,
 the side-by-side and unified diffs, viewed state, the thread panel, diagnostics
 and the quickfix list. `provider = "local"` picks it explicitly, and a repo with
-no `origin` remote picks it on its own. The PR-only actions (`:ReviewModeChecks`,
+no remote to anchor to picks it on its own. The PR-only actions (`:ReviewModeChecks`,
 `:ReviewModeStatus`, `:ReviewModeBrowser`, `:ReviewModeCopyUrl`) say they are not
 supported in a local review rather than asking `gh` about your branch.
 

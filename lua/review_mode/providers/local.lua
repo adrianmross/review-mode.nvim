@@ -42,11 +42,15 @@ local function git(args, root)
   return util.system(vim.list_extend({ "git" }, args), { cwd = root })
 end
 
---- The repo's default branch: what origin/HEAD points at, else main or master.
+--- The repo's default branch: what the anchor remote's HEAD points at (the
+--- remote the review's repo lives on, else gh's precedence), else origin/HEAD,
+--- else main or master.
 function M.default_branch(root)
-  local origin_head = git({ "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD" }, root)
-  if origin_head then
-    return (origin_head:gsub("^origin/", ""))
+  for _, remote in ipairs({ require("review_mode.providers").base_remote(root) or "origin", "origin" }) do
+    local head = git({ "symbolic-ref", "--quiet", "--short", "refs/remotes/" .. remote .. "/HEAD" }, root)
+    if head then
+      return (head:gsub("^[^/]+/", ""))
+    end
   end
   for _, candidate in ipairs({ "main", "master" }) do
     if git({ "rev-parse", "--verify", "--quiet", candidate .. "^{commit}" }, root) then

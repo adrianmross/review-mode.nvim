@@ -10,7 +10,7 @@ local M = {}
 local default_comment_sign_text = ""
 
 local defaults = {
-  scm = { args = {}, projects = {}, base_remote = "origin" },
+  scm = { args = {}, projects = {} },
   auto_open_first_change = true,
   follow_head = true,
   -- when the PR is yours and a commit lands mid-review, offer (always with a
@@ -20,7 +20,7 @@ local defaults = {
   -- What :ReviewMode does on a branch with no PR: "local" reviews it against
   -- the default branch's merge base, "error" reports that there is no PR.
   no_pr = "local",
-  -- "auto" | "github" | "gitlab" | "local"; auto reads the origin remote's
+  -- "auto" | "github" | "gitlab" | "local"; auto reads the anchor remote's
   -- host, and falls back to "local" when there is no remote to read
   provider = "auto",
   -- self-hosted GitLab hosts that auto should treat as GitLab
@@ -400,10 +400,34 @@ function M.base_ref()
   local base = state.base or "main"
   -- a full object name only: "20250101-release" is a branch, not a commit
   local sha = base:match("^%x+$") and (#base == 40 or #base == 64)
-  if sha or base:match("^origin/") or base:match("^refs/") then
+  if sha or base:match("^refs/") then
     return base
   end
-  return ((state.scm or {}).base_remote or "origin") .. "/" .. base
+  -- "upstream/main" is already qualified when upstream is a remote; a branch
+  -- named feature/x is not, so the remote name decides, not the slash
+  local first = state.root and base:match("^([^/]+)/")
+  if first and require("review_mode.providers").remotes(state.root)[first] then
+    return base
+  end
+  return (M.base_remote() or "origin") .. "/" .. base
+end
+
+-- the remote base_ref anchors to, resolved once per repo a session names:
+-- the scm.base_remote knob when set, else the remote pointing at the review's
+-- repo (an upstream beats a fork's origin), else gh's remote precedence
+local remote_anchor = {}
+function M.base_remote()
+  if not state.root then
+    return nil
+  end
+  local key = state.root .. "\n" .. tostring(state.generation) .. "\n" .. tostring(state.repo or "")
+  if remote_anchor.key ~= key then
+    remote_anchor = {
+      key = key,
+      name = require("review_mode.providers").base_remote(state.root, state.repo),
+    }
+  end
+  return remote_anchor.name
 end
 
 --- The commit the base side of the review is read from (`git show`, the
@@ -441,18 +465,29 @@ end
 
 -- End local reviews ---------------------------------------------------------------
 
--- host of the session's origin remote, looked up once per session
+-- host of the session's forge: a target's named host first, else the remote
+-- the review anchors to, looked up once per session and repo
 local origin = {}
 local function origin_host()
-  if origin.root ~= state.root or origin.generation ~= state.generation then
-    local out = vim.system({ "git", "remote", "get-url", "origin" }, { cwd = state.root, text = true }):wait()
-    local url = out.code == 0 and vim.trim(out.stdout) or ""
+  local key = state.root
+    .. "\n"
+    .. tostring(state.generation)
+    .. "\n"
+    .. tostring(state.repo or "")
+    .. "\n"
+    .. tostring(state.host or "")
+  if origin.key ~= key then
+    if state.host then
+      origin = { key = key, host = state.host }
+      return origin.host
+    end
+    local url = require("review_mode.providers").base_remote_url(state.root, state.repo) or ""
     -- only a URL (scheme://host/...) or scp form (host:path) names a host; a
     -- path remote (".", ../repo, /srv/repo.git, other-clone) does not. A host
     -- needs no dot: "localhost" or an intranet name is a host all the same.
     local is_url = url:find("://", 1, true) or url:match("^[^/]+:[^/]")
     local host = is_url and require("review_mode.providers").remote_host(url) or nil
-    origin = { root = state.root, generation = state.generation, host = host or "" }
+    origin = { key = key, host = host or "" }
   end
   return origin.host
 end

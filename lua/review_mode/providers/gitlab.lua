@@ -42,8 +42,7 @@ function M.host()
   local providers = require("review_mode.providers")
   local host = providers.remote_host(state.gitlab.web_url) or state.gitlab.host or state.host
   if not host then
-    local url = util.system({ "git", "remote", "get-url", "origin" }, { cwd = state.root })
-    host = providers.remote_host(url) or "gitlab.com"
+    host = providers.remote_host(providers.base_remote_url(state.root, state.repo)) or "gitlab.com"
   end
   state.gitlab.host = host
   return host

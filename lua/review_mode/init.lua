@@ -1568,7 +1568,7 @@ end
 --- opts (all optional; no opts keeps the env/`gh` discovery):
 ---   root, repo, pr, base, head  the session's context, instead of env/`gh`
 ---   host                        the forge's host (a URL target's), for `GH_HOST`/glab
----   base_ref                    the ref the base is read from, instead of origin/<base>
+---   base_ref                    the ref the base is read from, instead of <remote>/<base>
 ---   workspace                   "tab" | "inplace", overriding mode.workspace
 ---   provider                    "github" | "gitlab" | "local", instead of auto
 ---   local_args                  `:ReviewModeLocal` arguments, for provider "local"
@@ -1583,10 +1583,18 @@ function M.start(opts)
     return
   end
 
+  -- a restart ends the running session first, exactly as :ReviewModeStop does,
+  -- so its keys are not captured as the user's and nothing of it carries over —
+  -- provider selection below probes the remotes as they are now, not as the old
+  -- session left them
+  if state.active then
+    teardown()
+  end
+
   -- Local reviews ---------------------------------------------------------------
   -- A local review has no forge to ask, so its refs and its comment store are
   -- worked out here, up front, and the rest of start-up runs unchanged.
-  local provider = opts.provider or require("review_mode.providers").select(root)
+  local provider = opts.provider or require("review_mode.providers").select(root, opts.repo)
   if provider == "local" and not opts.local_store then
     local resolved, resolve_err = require("review_mode.providers.local").resolve(opts.local_args or {}, root)
     if not resolved then
@@ -1596,12 +1604,6 @@ function M.start(opts)
     opts = vim.tbl_extend("force", resolved, { workspace = opts.workspace })
   end
   -- End local reviews -----------------------------------------------------------
-
-  -- a restart ends the running session first, exactly as :ReviewModeStop does,
-  -- so its keys are not captured as the user's and nothing of it carries over
-  if state.active then
-    teardown()
-  end
 
   state.root = root
   state.active = true
