@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.12](https://github.com/adrianmross/review-mode.nvim/compare/v0.13.11...v0.13.12) (2026-12-04)
+
+
+### Features
+
+* name the pull request on :ReviewMode {target} ([#142](https://github.com/adrianmross/review-mode.nvim/issues/142)) ([ff6e7da](https://github.com/adrianmross/review-mode.nvim/commit/ff6e7daa2b8bfaba73d0657ee6f4c67b1c379c58))
+
 ## [0.13.11](https://github.com/adrianmross/review-mode.nvim/compare/v0.13.10...v0.13.11) (2026-10-05)
 
 
