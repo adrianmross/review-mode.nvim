@@ -779,7 +779,7 @@ vim.api.nvim_create_autocmd("User", {
 
 ## Commands
 
-- `:ReviewMode` toggles Review Mode, starting the review session if there is none
+- `:ReviewMode` toggles Review Mode, starting the review session if there is none. With a target it reviews that PR instead: `:ReviewMode 123`, `pr:123`, `mr:12`, `owner/repo#123`, or a pull/merge-request URL
 - `:ReviewModeEnter` steps into the mode without reloading the session
 - `:ReviewModeLeave` steps out of the mode, keeping the session loaded
 - `:ReviewModeActions` opens a picker of every action, grouped (Comment, Thread, Suggest, Files, Diff, Review, PR, Local, Session) and showing the key bound to each, so typing `rx` finds resolve; using the configured picker provider
@@ -1030,14 +1030,24 @@ attached to the buffer it says so. Each request gives up after 5 seconds.
 
 ## gh-dash / Worktree Handoff
 
-For external launchers, set `GH_REVIEW_REPO` and `GH_REVIEW_PR` before opening
-Neovim, then run `+ReviewMode`:
+A launcher can also name the pull request on the command itself — `pr:<n>` or
+`owner/repo#<n>` need no environment, and the same forms work from inside Neovim
+to review a PR other than the branch's own:
+
+```sh
+nvim "+ReviewMode pr:123"
+nvim "+ReviewMode owner/repo#123"
+```
+
+For environment-driven launchers, set `GH_REVIEW_REPO` and `GH_REVIEW_PR` before
+opening Neovim, then run `+ReviewMode`:
 
 ```sh
 GH_REVIEW_REPO=adrianmross/example GH_REVIEW_PR=123 nvim +ReviewMode
 ```
 
-If those variables are not set, the plugin asks `gh` for the current repo and PR.
+If those variables are not set and no target is named, the plugin asks `gh` for
+the current repo and PR.
 
 ## GitLab
 

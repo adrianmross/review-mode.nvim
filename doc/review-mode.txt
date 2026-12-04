@@ -349,9 +349,20 @@ GitHub web UI is not merged with these drafts.
 COMMANDS                                                *review-mode-commands*
 
                                                                  *:ReviewMode*
-:ReviewMode
+:ReviewMode [{target}]
         Toggle Review Mode. Starts the review session if there is none,
         otherwise steps into or out of the mode. See |review-mode-mode|.
+
+        A {target} always starts a review of that pull request or merge
+        request, replacing any running session:
+
+        - `6725`, `pr:6725`, `mr:12` — the PR (or MR, under a GitLab
+          provider) by number, in the repository the session resolves.
+        - `owner/repo#6725` — with the repository.
+        - A URL: `https://host/owner/repo/pull/6725` or
+          `https://host/group/proj/-/merge_requests/12`.
+
+        Naming a PR this way overrides GH_REVIEW_PR for the session.
 
                                                             *:ReviewModeEnter*
 :ReviewModeEnter
