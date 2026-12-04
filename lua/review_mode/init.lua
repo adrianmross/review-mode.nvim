@@ -1778,7 +1778,41 @@ function M.leave()
   announce("leave")
 end
 
-function M.toggle()
+--- A pull request or merge request named on the command line or the API:
+--- `6725`, `pr:6725`, `mr:12`, `owner/repo#6725`, or a pull/merge-request URL.
+--- The repo is kept only when the target names one; a bare number reviews in
+--- the repository the session would have resolved anyway, and the same number
+--- is the MR iid under a GitLab provider.
+local function parse_target(arg)
+  local number = arg:match("^pr:(%d+)$") or arg:match("^mr:(%d+)$") or arg:match("^(%d+)$")
+  if number then
+    return { pr = tonumber(number) }
+  end
+  local repo, pull = arg:match("^([%w%._%-]+/[%w%._%-/]+)#(%d+)$")
+  if not pull then
+    repo, pull = arg:match("^%a+://[^/]+/(.-)/pull/(%d+)/?$")
+  end
+  if not pull then
+    repo, pull = arg:match("^%a+://[^/]+/(.-)/%-/merge_requests/(%d+)/?$")
+  end
+  if pull then
+    return { pr = tonumber(pull), repo = repo }
+  end
+  return nil, string.format('unrecognized target "%s" (a number, pr:<n>, mr:<n>, repo#<n> or a PR URL)', arg)
+end
+
+function M.toggle(target)
+  -- a named target always starts a review of it; an active session ends first
+  if target and target ~= "" then
+    local parsed, parse_err = parse_target(target)
+    if not parsed then
+      vim.notify("Review Mode: " .. parse_err, vim.log.levels.ERROR)
+      return
+    end
+    M.start(parsed)
+    return
+  end
+
   if not state.active then
     M.start()
     return
@@ -3213,9 +3247,12 @@ function M.setup(opts)
   state.config = core.normalize_config(opts)
 
   if state.config.commands then
-    vim.api.nvim_create_user_command("ReviewMode", function()
-      M.toggle()
-    end, { desc = "Toggle Review Mode (starts the review session if needed)" })
+    vim.api.nvim_create_user_command("ReviewMode", function(command)
+      M.toggle(command.fargs[1])
+    end, {
+      nargs = "?",
+      desc = "Toggle Review Mode, or :ReviewMode pr:123 / repo#123 / a PR URL to name the pull request",
+    })
     vim.api.nvim_create_user_command("ReviewModeEnter", M.enter, { desc = "Step into Review Mode" })
     vim.api.nvim_create_user_command(
       "ReviewModeLeave",
