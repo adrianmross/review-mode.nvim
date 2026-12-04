@@ -741,7 +741,7 @@ function M.delete_comment(comment_id, callback)
     "--method",
     "DELETE",
     string.format("repos/%s/pulls/comments/%s", state.repo, comment.id),
-  }, {}, finish_comment_write("comment_deleted", comment, callback))
+  }, { env = util.gh_env() }, finish_comment_write("comment_deleted", comment, callback))
   return true
 end
 

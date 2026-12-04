@@ -74,7 +74,7 @@ local function pr_url_async(callback)
     args[#args + 1] = pr
   end
   vim.list_extend(args, { "--json", "url", "-q", ".url" })
-  system_async(vim.list_extend({ "gh" }, args), {}, callback)
+  system_async(vim.list_extend({ "gh" }, args), { env = util.gh_env() }, callback)
 end
 
 local function repo_slug_async(generation, callback)
@@ -84,12 +84,16 @@ local function repo_slug_async(generation, callback)
     return
   end
 
-  system_async({ "gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner" }, {}, function(slug, err)
-    if not core.is_current(generation) then
-      return
+  system_async(
+    { "gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner" },
+    { env = util.gh_env() },
+    function(slug, err)
+      if not core.is_current(generation) then
+        return
+      end
+      callback(slug, err)
     end
-    callback(slug, err)
-  end)
+  )
 end
 
 local function pr_view_args()
@@ -1540,6 +1544,7 @@ local function teardown()
   state.in_mode = false
   state.metadata_loaded = false
   state.repo = nil
+  state.host = nil
   state.pr = nil
   state.base = nil
   state.base_ref = nil
@@ -1562,6 +1567,7 @@ end
 
 --- opts (all optional; no opts keeps the env/`gh` discovery):
 ---   root, repo, pr, base, head  the session's context, instead of env/`gh`
+---   host                        the forge's host (a URL target's), for `GH_HOST`/glab
 ---   base_ref                    the ref the base is read from, instead of origin/<base>
 ---   workspace                   "tab" | "inplace", overriding mode.workspace
 ---   provider                    "github" | "gitlab" | "local", instead of auto
@@ -1602,6 +1608,7 @@ function M.start(opts)
   state.in_mode = state.config.mode.enabled
   state.metadata_loaded = false
   state.repo = opts.repo or util.env_value("GH_REVIEW_REPO")
+  state.host = opts.host
   state.pr = opts.pr and tostring(opts.pr) or util.env_value("GH_REVIEW_PR")
   state.base = opts.base or util.env_value("GH_REVIEW_BASE")
   state.head = opts.head or util.env_value("GH_REVIEW_HEAD")
@@ -1779,26 +1786,38 @@ function M.leave()
 end
 
 --- A pull request or merge request named on the command line or the API:
---- `6725`, `pr:6725`, `mr:12`, `owner/repo#6725`, or a pull/merge-request URL.
---- The repo is kept only when the target names one; a bare number reviews in
---- the repository the session would have resolved anyway, and the same number
---- is the MR iid under a GitLab provider.
+--- `6725`, `pr:6725`, `mr:12`, `owner/repo#6725`, `group/proj!12`, or a
+--- pull/merge-request URL.
+---
+--- A URL says which forge it lives on, so it overrides provider detection:
+--- `/pull/` selects "github" and `/-/merge_requests/` "gitlab", with the host
+--- following for `GH_HOST`/`glab --hostname` (an Enterprise or self-hosted
+--- instance needs nothing else). The repo is kept only when the target names
+--- one; a bare number reviews in the repository the session would have
+--- resolved anyway, and the same number is the MR iid under a GitLab provider.
 local function parse_target(arg)
   local number = arg:match("^pr:(%d+)$") or arg:match("^mr:(%d+)$") or arg:match("^(%d+)$")
   if number then
     return { pr = tonumber(number) }
   end
-  local repo, pull = arg:match("^([%w%._%-]+/[%w%._%-/]+)#(%d+)$")
-  if not pull then
-    repo, pull = arg:match("^%a+://[^/]+/(.-)/pull/(%d+)/?$")
+  local host, repo, pull = arg:match("^https?://([^/]+)/(.-)/pull/(%d+)[/?#]?[^%s]*$")
+  if pull then
+    return { pr = tonumber(pull), repo = repo, provider = "github", host = host }
   end
-  if not pull then
-    repo, pull = arg:match("^%a+://[^/]+/(.-)/%-/merge_requests/(%d+)/?$")
+  host, repo, pull = arg:match("^https?://([^/]+)/(.-)/%-/merge_requests/(%d+)[/?#]?[^%s]*$")
+  if pull then
+    return { pr = tonumber(pull), repo = repo, provider = "gitlab", host = host }
   end
+  -- `group/proj!12` is GitLab's own spelling; the host stays the checkout's
+  repo, pull = arg:match("^([%w%._%-]+/[%w%._%-/]+)!(%d+)$")
+  if pull then
+    return { pr = tonumber(pull), repo = repo, provider = "gitlab" }
+  end
+  repo, pull = arg:match("^([%w%._%-]+/[%w%._%-/]+)#(%d+)$")
   if pull then
     return { pr = tonumber(pull), repo = repo }
   end
-  return nil, string.format('unrecognized target "%s" (a number, pr:<n>, mr:<n>, repo#<n> or a PR URL)', arg)
+  return nil, string.format('unrecognized target "%s" (a number, pr:<n>, mr:<n>, repo#<n> or a PR/MR URL)', arg)
 end
 
 function M.toggle(target)
@@ -2539,7 +2558,7 @@ local function submit_review_comment(path, start_line, end_line, body, callback)
 
   system_async(
     { "gh", "pr", "view", state.pr, "--json", "headRefOid", "-q", ".headRefOid" },
-    {},
+    { env = util.gh_env() },
     function(commit_id, err)
       if not commit_id then
         settle(nil)
@@ -2927,7 +2946,7 @@ function M.checks()
         return system_async(argv, { raw = true }, callback)
       end
     or system_async
-  request(args, { raw = true }, function(stdout, err)
+  request(args, { raw = true, env = util.gh_env() }, function(stdout, err)
     if not stdout then
       vim.notify("Review Mode checks: " .. tostring(err or "could not load checks"), vim.log.levels.ERROR)
       return

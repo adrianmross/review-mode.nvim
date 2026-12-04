@@ -201,6 +201,8 @@ local state = {
   active = false,
   config = vim.deepcopy(defaults),
   repo = nil,
+  -- the forge's host when a target named one (GH_HOST / glab --hostname)
+  host = nil,
   pr = nil,
   base = nil,
   head = nil,

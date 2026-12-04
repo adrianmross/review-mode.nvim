@@ -33,13 +33,14 @@ local function glab_json_async(args, callback)
   end)
 end
 
---- The GitLab host the review talks to: the MR's web url once known, else the
---- origin remote's. glab otherwise resolves group/project against its own
---- default host, which is gitlab.com, not the self-hosted instance.
+--- The GitLab host the review talks to: the MR's web url once known, else a
+--- host the target named, else the origin remote's. glab otherwise resolves
+--- group/project against its own default host, which is gitlab.com, not the
+--- self-hosted instance.
 function M.host()
   state.gitlab = state.gitlab or {}
   local providers = require("review_mode.providers")
-  local host = providers.remote_host(state.gitlab.web_url) or state.gitlab.host
+  local host = providers.remote_host(state.gitlab.web_url) or state.gitlab.host or state.host
   if not host then
     local url = util.system({ "git", "remote", "get-url", "origin" }, { cwd = state.root })
     host = providers.remote_host(url) or "gitlab.com"

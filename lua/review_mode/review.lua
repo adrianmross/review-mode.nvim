@@ -309,7 +309,7 @@ function M.submit(opts, callback)
   end
   util.system_async(
     { "gh", "pr", "view", state.pr, "--json", "headRefOid", "-q", ".headRefOid" },
-    {},
+    { env = util.gh_env() },
     function(sha, err)
       if not sha or sha == "" then
         return callback(false, err or "could not determine PR head SHA")
