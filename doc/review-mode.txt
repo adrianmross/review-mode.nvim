@@ -358,9 +358,13 @@ COMMANDS                                                *review-mode-commands*
 
         - `6725`, `pr:6725`, `mr:12` — the PR (or MR, under a GitLab
           provider) by number, in the repository the session resolves.
-        - `owner/repo#6725` — with the repository.
+        - `owner/repo#6725` — with the repository; `group/proj!12` is
+          GitLab's spelling and selects the GitLab provider.
         - A URL: `https://host/owner/repo/pull/6725` or
-          `https://host/group/proj/-/merge_requests/12`.
+          `https://host/group/proj/-/merge_requests/12`. A URL names its
+          forge, so it overrides provider detection, and its host follows:
+          `gh` gets `GH_REPO`/`GH_HOST` and `glab` `--hostname`, so an
+          Enterprise or self-hosted instance needs nothing more.
 
         Naming a PR this way overrides GH_REVIEW_PR for the session.
 
@@ -1003,8 +1007,8 @@ deletes lines is not seen.
 GITLAB                                                    *review-mode-gitlab*
 
 GitLab merge requests are reviewed the same way pull requests are. The
-provider comes from the origin remote: any host containing "gitlab", or listed
-in gitlab_hosts, uses `glab` instead of `gh`. Set provider = "github" or
+provider comes from the remote the review anchors to: any host containing
+"gitlab", or listed in gitlab_hosts, uses `glab` instead of `gh`. Set provider = "github" or
 "gitlab" to decide it yourself, and authenticate glab for the project. glab is
 pointed at the remote's host (--repo https://{host}/{project}, glab api
 --hostname {host}), so self-hosted instances work.
@@ -1040,8 +1044,8 @@ edits are part of the review. One argument may be a range ("main..feature").
 The base is always resolved to the merge base with the head, so a local review
 compares what a PR would.
 
-provider = "local" selects it explicitly, and a repo with no origin remote
-selects it on its own. The changed-file list, hunk navigation, the diff views,
+provider = "local" selects it explicitly, and a repo with no remote to anchor
+to selects it on its own. The changed-file list, hunk navigation, the diff views,
 viewed state, the panel, diagnostics and the quickfix list are unchanged.
 :ReviewModeChecks, :ReviewModeStatus, :ReviewModeBrowser and
 :ReviewModeCopyUrl report that they are not supported in a local review
