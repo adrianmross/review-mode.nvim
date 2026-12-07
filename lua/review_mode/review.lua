@@ -104,6 +104,22 @@ function M.remove(id)
   return false
 end
 
+--- Replace a draft's body. Returns true, or false and an error.
+function M.update(id, body)
+  body = util.trim(body)
+  if body == "" then
+    return false, "a pending comment needs a body"
+  end
+  local drafts = M.list()
+  for _, draft in ipairs(drafts) do
+    if draft.id == id then
+      draft.body = body
+      return save(drafts)
+    end
+  end
+  return false, "pending comment not found"
+end
+
 function M.discard()
   return save({})
 end
@@ -144,6 +160,8 @@ function M.with_pending(comments, path)
     if draft.path == path then
       out = out == comments and vim.list_extend({}, comments or {}) or out
       out[#out + 1] = {
+        id = "pending:" .. draft.id,
+        draft_id = draft.id,
         thread_id = "pending:" .. draft.id,
         path = path,
         line = draft.end_line,

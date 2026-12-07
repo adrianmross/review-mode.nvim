@@ -60,6 +60,41 @@ local threads = api.threads({ path = "file.txt", line = 2 })
 local lines = api.render_threads(threads, { width = 60 })
 assert(has_line(lines, "Needs a test") and has_line(lines, "pending"), "draft is not rendered as a pending thread")
 
+-- e and dd on a pending thread act on the draft, not on GitHub
+local panel = require("review_mode.panel")
+local confirm = vim.fn.confirm
+vim.fn.confirm = function()
+  return 1
+end
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+panel.edit_comment()
+assert(vim.bo.filetype == "markdown", "edit did not open the composer on a pending comment")
+assert(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "Needs a test", "composer did not start from the draft body")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Needs a regression test", "second line" })
+pr.composer_submit()
+local edited
+for _, draft in ipairs(api.pending()) do
+  if draft.start_line == 2 then
+    edited = draft
+  end
+end
+assert(edited and edited.body == "Needs a regression test\nsecond line", "edit did not update the draft")
+assert(#api.pending() == 2, "edit changed the number of drafts")
+edited.body = "Needs a test\nsecond line"
+assert(api.update_pending(edited.id, edited.body), "update_pending refused an existing draft")
+assert(not api.update_pending("missing", "x"), "update_pending accepted an unknown draft")
+assert(not api.update_pending(edited.id, "   "), "update_pending accepted an empty body")
+
+local doomed = assert(api.add_pending({ path = "file.txt", line = 7, body = "drop me from the panel" }))
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 7, 0 })
+panel.delete_comment()
+for _, draft in ipairs(api.pending()) do
+  assert(draft.id ~= doomed.id, "delete did not drop the pending comment")
+end
+vim.fn.confirm = confirm
+
 -- drafts persist through the end of the session
 pr.stop()
 assert(#api.pending() == 0, "drafts leaked out of the session")

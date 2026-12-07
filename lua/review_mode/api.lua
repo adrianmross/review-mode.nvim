@@ -640,6 +640,11 @@ function M.can_add_pending()
   return review.can_queue()
 end
 
+--- Replace a pending draft's body. Returns true, or false and an error.
+function M.update_pending(id, body)
+  return review.update(id, body)
+end
+
 function M.remove_pending(id)
   return review.remove(id)
 end
