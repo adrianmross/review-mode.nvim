@@ -56,8 +56,7 @@ end
 
 -- owner/repo of a remote URL (https, ssh:// or scp-style), lowercased
 local function remote_slug(url)
-  local path = url:match("^[%w+.-]+://[^/]+/(.+)$") or url:match("^[^/]+:(.+)$")
-  return path and path:gsub("/$", ""):gsub("%.git$", ""):lower()
+  return require("review_mode.providers").remote_slug(url)
 end
 
 -- The base repo to fetch from: a remote that already points at it (so its

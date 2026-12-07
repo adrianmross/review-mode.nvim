@@ -18,12 +18,31 @@ function M.trim(value)
   return vim.trim(value or "")
 end
 
+--- Environment for a gh spawn: the review's repository and host, so a named
+--- `owner/repo` or a pull URL on an Enterprise host reaches that forge instead
+--- of whatever the checkout's origin resolves to. `GH_REPO` accepts
+--- `HOST/OWNER/REPO`; `gh api` answers `GH_HOST`.
+function M.gh_env()
+  if state.provider and state.provider ~= "github" then
+    return nil
+  end
+  local env = {}
+  if state.repo then
+    env.GH_REPO = (state.host and state.host .. "/" or "") .. state.repo
+  end
+  if state.host and state.host ~= "github.com" then
+    env.GH_HOST = state.host
+  end
+  return next(env) and env or nil
+end
+
 -- vim.system throws, rather than failing the call, when the executable is
 -- missing (ENOENT) or the cwd is gone; answer those like any other failure.
 function M.system(args, opts)
   opts = opts or {}
   M.count_call(args)
-  local ok, process = pcall(vim.system, args, { text = true, cwd = opts.cwd or state.root or vim.uv.cwd() })
+  local ok, process =
+    pcall(vim.system, args, { text = true, cwd = opts.cwd or state.root or vim.uv.cwd(), env = opts.env })
   if not ok then
     return nil, tostring(process)
   end
@@ -43,7 +62,7 @@ function M.system_async(args, opts, callback)
   local ok, err = pcall(
     vim.system,
     args,
-    { text = true, cwd = opts.cwd or state.root or vim.uv.cwd() },
+    { text = true, cwd = opts.cwd or state.root or vim.uv.cwd(), env = opts.env },
     function(result)
       vim.schedule(function()
         local failed = result.code ~= 0
@@ -69,7 +88,7 @@ end
 
 function M.gh_json_async(args, callback)
   local full = vim.list_extend({ "gh" }, args)
-  M.system_async(full, {}, function(stdout, err)
+  M.system_async(full, { env = M.gh_env() }, function(stdout, err)
     if not stdout then
       callback(nil, err)
       return
@@ -153,7 +172,7 @@ end
 --- lets the caller decide what the status means.
 --- callback({ status, headers, body }, err)
 function M.gh_include_async(args, callback)
-  M.system_async(vim.list_extend({ "gh" }, args), { any_exit = true }, function(stdout, err)
+  M.system_async(vim.list_extend({ "gh" }, args), { any_exit = true, env = M.gh_env() }, function(stdout, err)
     local status, headers, body = M.parse_http_response(stdout)
     if not status then
       callback(nil, err or "gh printed no HTTP status line")

@@ -779,7 +779,7 @@ vim.api.nvim_create_autocmd("User", {
 
 ## Commands
 
-- `:ReviewMode` toggles Review Mode, starting the review session if there is none. With a target it reviews that PR instead: `:ReviewMode 123`, `pr:123`, `mr:12`, `owner/repo#123`, or a pull/merge-request URL
+- `:ReviewMode` toggles Review Mode, starting the review session if there is none. With a target it reviews that PR instead: `:ReviewMode 123`, `pr:123`, `mr:12`, `owner/repo#123`, `group/proj!12`, or a pull/merge-request URL — a URL names its forge, and its host follows (Enterprise and self-hosted instances included)
 - `:ReviewModeEnter` steps into the mode without reloading the session
 - `:ReviewModeLeave` steps out of the mode, keeping the session loaded
 - `:ReviewModeActions` opens a picker of every action, grouped (Comment, Thread, Suggest, Files, Diff, Review, PR, Local, Session) and showing the key bound to each, so typing `rx` finds resolve; using the configured picker provider
@@ -1052,7 +1052,10 @@ the current repo and PR.
 ## GitLab
 
 Merge requests are reviewed the same way pull requests are: the provider is
-picked from the `origin` remote, so a `gitlab.com` checkout just works.
+picked from the remote the review anchors to, so a `gitlab.com` checkout just
+works. With several remotes that is the one whose URL is the review's repo
+(a canonical `upstream` over a fork's `origin`), else upstream > github >
+origin; `scm.base_remote` pins it.
 
 ```lua
 require("review_mode").setup({
@@ -1062,10 +1065,18 @@ require("review_mode").setup({
 ```
 
 Requirements: `glab`, authenticated for the project's host. `auto` reads the
-host of `git remote get-url origin` — anything containing `gitlab`, or listed in
+host of the anchor remote's URL — anything containing `gitlab`, or listed in
 `gitlab_hosts`, is GitLab. `glab` is always pointed at that host (the MR's web
 URL once it is known): `--repo https://<host>/<group>/<project>` and `glab api
---hostname <host>`, so a self-hosted instance is never mistaken for gitlab.com. A launcher can hand the session over instead, the
+--hostname <host>`, so a self-hosted instance is never mistaken for gitlab.com.
+A `/-/merge_requests/` URL target carries its own host and selects GitLab on
+its own, whatever the checkout is; `group/proj!<n>` works the same way:
+
+```sh
+nvim "+ReviewMode 'https://git.corp.example/group/proj/-/merge_requests/12'"
+```
+
+A launcher can hand the session over instead, the
 same way `GH_REVIEW_*` does:
 
 ```sh
@@ -1118,7 +1129,7 @@ PR whose head is not checked out.
 Everything else is what it always was: the changed-file list, hunk navigation,
 the side-by-side and unified diffs, viewed state, the thread panel, diagnostics
 and the quickfix list. `provider = "local"` picks it explicitly, and a repo with
-no `origin` remote picks it on its own. The PR-only actions (`:ReviewModeChecks`,
+no remote to anchor to picks it on its own. The PR-only actions (`:ReviewModeChecks`,
 `:ReviewModeStatus`, `:ReviewModeBrowser`, `:ReviewModeCopyUrl`) say they are not
 supported in a local review rather than asking `gh` about your branch.
 

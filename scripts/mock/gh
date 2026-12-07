@@ -7,6 +7,11 @@ if [[ -n "${REVIEW_MODE_GH_DELAY:-}" ]]; then
   sleep "$REVIEW_MODE_GH_DELAY"
 fi
 
+# opt-in: record the review's repo/host routing a spawn saw
+if [[ -n "${REVIEW_MODE_GH_ENV_LOG:-}" ]]; then
+  printf 'ARGS %s | GH_REPO=%s GH_HOST=%s\n' "$*" "${GH_REPO:-}" "${GH_HOST:-}" >> "$REVIEW_MODE_GH_ENV_LOG"
+fi
+
 case "$1 $2" in
   "pr view")
     args="$*"

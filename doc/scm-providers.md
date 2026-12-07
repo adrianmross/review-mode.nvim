@@ -31,8 +31,10 @@ require("review_mode").setup({
 
 For external providers, `command` overrides the executable; `args` is an argv list, never a shell string.
 Project args replace the default list in full. `pr` selects a PR.
-`base_remote` selects the local Git remote used for base diffs; fetch the base
-branch before reviewing. Provider/repository/PR keys isolate cached comments
+`base_remote` pins the local Git remote used for base diffs. Without it the
+remote is resolved per session: the remote whose URL is the review's repo (so
+a fork's `origin` defers to the canonical `upstream`), then upstream > github >
+origin, then the first remote. Fetch the base branch before reviewing. Provider/repository/PR keys isolate cached comments
 and local viewed state. Configuration lives in your Neovim setup; ReviewMode
 does not execute configuration from an untrusted checkout.
 

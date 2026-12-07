@@ -106,6 +106,77 @@ function M.remote_host(url)
   return host and host:lower() or nil
 end
 
+--- owner/repo of a remote URL (https, ssh:// or scp-style), lowercased.
+function M.remote_slug(url)
+  local path = tostring(url or ""):match("^[%w+.-]+://[^/]+/(.+)$") or tostring(url or ""):match("^[^/]+:(.+)$")
+  return path and path:gsub("/$", ""):gsub("%.git$", ""):lower()
+end
+
+local function read_remotes(root)
+  local out = util.system({ "git", "remote", "-v" }, { cwd = root }) or ""
+  local remotes = {}
+  for name, url in out:gmatch("(%S+)%s+(%S+)%s+%(fetch%)") do
+    remotes[name] = { url = url, host = M.remote_host(url), slug = M.remote_slug(url) }
+  end
+  return remotes
+end
+
+--- Remotes by name: { url, host, slug } each, from their fetch urls. Read once
+--- per session while a review runs, since base_ref asks per file op and
+--- remotes do not move mid-review. Outside one, callers probe (provider
+--- selection, the inbox, checkout) after remotes may have just changed.
+local remotes_cache = {}
+function M.remotes(root)
+  if not state.active then
+    return read_remotes(root)
+  end
+  local key = tostring(root) .. "\n" .. tostring(state.generation)
+  if remotes_cache.key == key then
+    return remotes_cache.map
+  end
+  local remotes = read_remotes(root)
+  remotes_cache = { key = key, map = remotes }
+  return remotes
+end
+
+-- the order gh prefers a base repo's remote in: upstream, github, origin
+local remote_precedence = { "upstream", "github", "origin" }
+
+--- The remote a review anchors to: the configured scm.base_remote first, then
+--- the remote whose slug is the review's repo (a canonical upstream beats a
+--- fork's origin without any configuration), then gh's precedence. `repo` is
+--- the session's repository as an owner/repo slug, known or not.
+function M.base_remote(root, repo)
+  local configured = M.project_config(root).base_remote
+  if configured then
+    return configured
+  end
+  repo = repo or state.repo
+  local remotes = M.remotes(root)
+  if repo then
+    for name, remote in pairs(remotes) do
+      if remote.slug == repo:lower() then
+        return name
+      end
+    end
+  end
+  for _, name in ipairs(remote_precedence) do
+    if remotes[name] then
+      return name
+    end
+  end
+  local names = vim.tbl_keys(remotes)
+  table.sort(names)
+  return names[1]
+end
+
+--- The fetch url of the remote base_remote picks, or nil with no remotes.
+function M.base_remote_url(root, repo)
+  local name = M.base_remote(root, repo)
+  local remote = name and M.remotes(root)[name]
+  return remote and remote.url or nil
+end
+
 --- "gitlab" when the remote is on gitlab.com, a host with gitlab in its name, or
 --- one of `hosts` (self-hosted instances); "github" otherwise.
 function M.detect(url, hosts)
@@ -124,8 +195,10 @@ function M.detect(url, hosts)
   return "github"
 end
 
---- Pick the provider for a review starting in `root`.
-function M.select(root)
+--- Pick the provider for a review starting in `root`. `repo` is a named
+--- target's repository: a remote pointing at it decides the forge over
+--- precedence guesses.
+function M.select(root, repo)
   local project = M.project_config(root)
   if project.provider then
     return project.provider
@@ -141,7 +214,7 @@ function M.select(root)
   if util.env_value("GH_REVIEW_PR") then
     return "github"
   end
-  local url = util.system({ "git", "remote", "get-url", "origin" }, { cwd = root })
+  local url = M.base_remote_url(root, repo or util.env_value("GH_REVIEW_REPO") or util.env_value("GL_REVIEW_REPO"))
   -- no remote, no forge to ask: review the local refs instead of failing on gh
   if not url then
     return "local"

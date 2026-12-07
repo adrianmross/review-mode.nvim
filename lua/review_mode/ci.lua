@@ -38,7 +38,7 @@ end
 -- `gh api --paginate --jq` applies the filter per page; @json keeps each result
 -- on one line whatever the payload holds, so stdout splits cleanly on "\n".
 local function gh_lines(endpoint, jq, callback)
-  util.system_async({ "gh", "api", "--paginate", endpoint, "--jq", jq }, {}, function(stdout, err)
+  util.system_async({ "gh", "api", "--paginate", endpoint, "--jq", jq }, { env = util.gh_env() }, function(stdout, err)
     if not stdout then
       callback(nil, err)
       return
