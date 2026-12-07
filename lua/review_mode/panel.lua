@@ -856,6 +856,25 @@ local function modifiable(comment)
 end
 
 local function edit_comment(thread, comment, target)
+  if comment and comment.draft_id then
+    open_composer({
+      name = "edit",
+      title = "Edit your pending comment",
+      prompt = "Save this pending comment?",
+      source = panel_source(thread, target),
+      default = vim.split(comment.body or "", "\n", { plain = true }),
+      submit = function(body)
+        local ok, err = api.update_pending(comment.draft_id, body)
+        if not ok then
+          vim.notify("Review Mode edit failed: " .. tostring(err), vim.log.levels.ERROR)
+          util.keep_text(body)
+          return
+        end
+        vim.notify("Edited pending comment")
+      end,
+    })
+    return
+  end
   if not modifiable(comment) then
     return
   end
@@ -880,6 +899,13 @@ local function edit_comment(thread, comment, target)
 end
 
 local function delete_comment(comment)
+  if comment and comment.draft_id then
+    local first = vim.trim((comment.body or ""):match("([^\n]+)") or "")
+    if vim.fn.confirm(string.format("Drop this pending comment?\n\n  %s\n", first), "&Drop\n&Keep", 2) == 1 then
+      api.remove_pending(comment.draft_id)
+    end
+    return
+  end
   if not modifiable(comment) then
     return
   end
