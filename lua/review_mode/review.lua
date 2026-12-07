@@ -6,8 +6,10 @@
 -- forgets the drafts once GitHub has accepted them.
 --
 -- Replies cannot be batched: the reviews endpoint only takes new comments, so
--- replies keep posting immediately. A pending review started in the GitHub web
--- UI is not merged with these drafts.
+-- replies keep posting immediately. A pending review already open on GitHub
+-- (web UI, another client) blocks the batch POST — GitHub allows one per user —
+-- so the drafts then join it as review threads and it is what gets submitted,
+-- which is what the web UI does with its own pending review.
 local M = {}
 
 local core = require("review_mode.state")
@@ -176,6 +178,200 @@ function M.with_pending(comments, path)
   return out
 end
 
+local function settle_success(event, drafts, url, callback)
+  -- keep anything drafted while the request was in flight
+  local sent = {}
+  for _, draft in ipairs(drafts) do
+    sent[draft.id] = true
+  end
+  save(vim.tbl_filter(function(draft)
+    return not sent[draft.id]
+  end, M.list()))
+  hooks.emit("review_submitted", { event = event, count = #drafts, url = url })
+  github.load_comments_async({ force = true })
+  callback(true, nil, url)
+end
+
+-- Merge into a pending review ------------------------------------------------
+-- REST cannot add a comment to a pending review: threads go on through
+-- GraphQL's addPullRequestReviewThread, the same call the web UI makes, and a
+-- submitPullRequestReview submits what they joined.
+
+local PENDING_REVIEW = [[
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id
+      reviews(last: 20, states: [PENDING]) {
+        nodes {
+          id
+          state
+        }
+      }
+    }
+  }
+}
+]]
+
+local ADD_THREAD = [[
+mutation($pr: ID!, $path: String!, $body: String!, $line: Int!, $startLine: Int, $side: DiffSide!, $startSide: DiffSide) {
+  addPullRequestReviewThread(
+    input: {
+      pullRequestId: $pr,
+      path: $path,
+      body: $body,
+      line: $line,
+      side: $side,
+      startLine: $startLine,
+      startSide: $startSide
+    }
+  ) {
+    thread {
+      id
+    }
+  }
+}
+]]
+
+local SUBMIT_REVIEW = [[
+mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
+  submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) {
+    pullRequestReview {
+      id
+      state
+      url
+    }
+  }
+}
+]]
+
+local function graphql_error(result, err, fallback)
+  local first = result and result.errors and result.errors[1]
+  if not result or first then
+    return (first and first.message) or err or fallback
+  end
+  return nil
+end
+
+--- The PR's and the viewer's pending review's node ids, or nil and why not.
+local function pending_review(callback)
+  local owner, name = core.repo_parts()
+  if not owner or not name or not state.pr then
+    return callback(nil, "could not determine GitHub repository or PR")
+  end
+  util.gh_json_async({
+    "api",
+    "graphql",
+    "-f",
+    "query=" .. PENDING_REVIEW,
+    "-F",
+    "owner=" .. owner,
+    "-F",
+    "name=" .. name,
+    "-F",
+    "number=" .. tostring(state.pr),
+  }, function(result, err)
+    local failure = graphql_error(result, err, "GitHub returned no pending review")
+    local pull = result and result.data and result.data.repository and result.data.repository.pullRequest
+    local reviews = pull and pull.reviews and pull.reviews.nodes
+    if failure or not reviews then
+      return callback(nil, failure or "GitHub returned no pending review")
+    end
+    for _, review in ipairs(reviews) do
+      if review.state == "PENDING" then
+        return callback({ pr = pull.id, review = review.id }, nil)
+      end
+    end
+    callback(nil, "the pending review GitHub reported was not found")
+  end)
+end
+
+local function attach_draft(pr_id, draft, callback)
+  local side = draft.side or "RIGHT"
+  local args = {
+    "api",
+    "graphql",
+    "-f",
+    "query=" .. ADD_THREAD,
+    "-F",
+    "pr=" .. pr_id,
+    "-F",
+    "path=" .. draft.path,
+    "-F",
+    "body=" .. draft.body,
+    "-F",
+    "line=" .. tostring(draft.end_line),
+    "-F",
+    "side=" .. side,
+  }
+  if draft.start_line and draft.start_line < draft.end_line then
+    vim.list_extend(args, { "-F", "startLine=" .. tostring(draft.start_line), "-F", "startSide=" .. side })
+  end
+  util.gh_json_async(args, function(result, err)
+    local failure = graphql_error(result, err, "could not attach the comment")
+    callback(failure == nil, failure)
+  end)
+end
+
+-- One at a time, so the threads land in draft order and a failure names the
+-- draft it stopped on.
+local function attach_drafts(pr_id, drafts, index, callback)
+  if index > #drafts then
+    return callback(true, nil)
+  end
+  attach_draft(pr_id, drafts[index], function(ok, err)
+    if not ok then
+      return callback(false, string.format("%s:%d: %s", drafts[index].path, drafts[index].end_line, err))
+    end
+    attach_drafts(pr_id, drafts, index + 1, callback)
+  end)
+end
+
+local function submit_pending(review_id, event, body, callback)
+  util.gh_json_async({
+    "api",
+    "graphql",
+    "-f",
+    "query=" .. SUBMIT_REVIEW,
+    "-F",
+    "review=" .. review_id,
+    "-F",
+    "event=" .. event,
+    "-F",
+    "body=" .. body,
+  }, function(result, err)
+    local failure = graphql_error(result, err, "could not submit the pending review")
+    local review = result
+      and result.data
+      and result.data.submitPullRequestReview
+      and result.data.submitPullRequestReview.pullRequestReview
+    callback(failure == nil, failure, review and review.url)
+  end)
+end
+
+local function merge_into_pending_review(event, body, drafts, callback)
+  pending_review(function(ids, err)
+    if not ids then
+      return callback(false, err)
+    end
+    attach_drafts(ids.pr, drafts, 1, function(ok, attach_err)
+      if not ok then
+        return callback(
+          false,
+          attach_err .. " — the drafts before it are already on the pending review; finish it on github.com"
+        )
+      end
+      submit_pending(ids.review, event, body, function(done, submit_err, url)
+        if not done then
+          return callback(false, submit_err .. " — the drafts are on the pending review on github.com")
+        end
+        settle_success(event, drafts, url, callback)
+      end)
+    end)
+  end)
+end
+-- End merge into a pending review ---------------------------------------------
+
 local function payload(event, body, drafts, commit_id)
   local comments = {}
   for _, draft in ipairs(drafts) do
@@ -207,21 +403,13 @@ local function post(event, body, drafts, commit_id, callback)
   }, function(result, err)
     vim.uv.fs_unlink(input)
     if not result then
+      if err and err:find("one pending review", 1, true) then
+        return merge_into_pending_review(event, body, drafts, callback)
+      end
       callback(false, err or "review submission failed")
       return
     end
-    -- keep anything drafted while the request was in flight
-    local sent = {}
-    for _, draft in ipairs(drafts) do
-      sent[draft.id] = true
-    end
-    save(vim.tbl_filter(function(draft)
-      return not sent[draft.id]
-    end, M.list()))
-    local url = util.html_url(result)
-    hooks.emit("review_submitted", { event = event, count = #drafts, url = url })
-    github.load_comments_async({ force = true })
-    callback(true, nil, url)
+    settle_success(event, drafts, util.html_url(result), callback)
   end)
 end
 
@@ -323,17 +511,23 @@ function M.submit(opts, callback)
     return callback(false, event .. " needs a review body")
   end
 
-  if state.head then
-    return post(event, body, drafts, state.head, callback)
-  end
+  -- state.head is the sha the session loaded with, followed only when local
+  -- HEAD moves; a push to the PR touches neither, so ask GitHub fresh rather
+  -- than anchor the review to a commit whose diff may no longer hold the
+  -- drafted lines. state.head stays the fallback for a failed lookup.
   util.system_async(
     { "gh", "pr", "view", state.pr, "--json", "headRefOid", "-q", ".headRefOid" },
     { env = util.gh_env() },
     function(sha, err)
-      if not sha or sha == "" then
+      local commit_id = sha ~= nil and sha ~= "" and sha or state.head
+      if not commit_id then
         return callback(false, err or "could not determine PR head SHA")
       end
-      post(event, body, drafts, sha, callback)
+      if state.head and commit_id ~= state.head then
+        vim.notify("Review Mode: the PR head moved since this session loaded", vim.log.levels.WARN)
+      end
+      state.head = commit_id
+      post(event, body, drafts, commit_id, callback)
     end
   )
 end
