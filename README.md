@@ -698,17 +698,23 @@ formatters, treesitter and the rest of your setup work on the PR exactly as
 they do on your own code — that is the whole point of the plugin, and a PR you
 did not check out should not be a lesser review.
 
-Review worktrees are never removed for you. `:ReviewModeCheckoutClean [pr]`
-(a number, `#123` or a PR URL) removes the clean ones after a confirmation,
-reports trees whose directory was deleted by hand as prunable (`git worktree
-prune` clears them), and refuses the dirty ones, listing
-what is uncommitted in each; the worktree the current session is using is
-refused too. A tree holding commits that are on no branch, tag or remote and
-not in the PR (a trial suggestion committed there, say) counts as dirty: moving
-or removing it would orphan them. A dirty tree is also never updated: a
-second `:ReviewModeCheckout` on it reuses it as it stands and warns instead of
-moving it to the new PR head. `checkout = { cleanup = "manual" }` is the only
-cleanup mode.
+Commits made in a review tree (a trial suggestion, a fix) sit on a detached
+HEAD, so they are pinned to `refs/review-mode/local/pr-<n>` the moment they are
+seen: removing or updating the tree can never orphan them, and
+`git push <remote> refs/review-mode/local/pr-<n>:<branch>` turns them into a
+real branch later. `:ReviewModeCheckoutClean [pr]` (a number, `#123` or a PR
+URL) removes the clean trees after a confirmation — including ones whose only
+work is pinned commits, the ref says where they went — reports trees whose
+directory was deleted by hand as prunable (`git worktree prune` clears them),
+and refuses the ones with uncommitted changes, listing what is uncommitted in
+each; the worktree the current session is using is refused too.
+
+A dirty tree is never updated silently either. When a second
+`:ReviewModeCheckout` fetches a new PR head for a tree with work in it, you get
+the choice: review it as-is, update it keeping the work (uncommitted changes go
+through a stash, local commits are replayed with `git rebase --onto`), or reset
+it to the new head (uncommitted work is discarded — pinned commits survive).
+`checkout = { cleanup = "manual" }` is the only cleanup mode.
 
 If you manage worktrees with your own tool, route creation through it with the
 `prepare_checkout` override and return the path to use. The worktree it makes

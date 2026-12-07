@@ -5,10 +5,13 @@
 -- the rest of the ordinary-buffers model keep working, while the user's own
 -- checkout, branch and working tree are never touched.
 --
--- Safety rule for everything below: a worktree with uncommitted changes, or
--- with commits that are on neither the PR nor any remote (a trial suggestion
--- committed there, say), is never updated and never removed. It is somebody's
--- work, and moving HEAD off those commits would orphan them.
+-- Safety rule for everything below: commits made in a review tree would live
+-- on nothing but a detached HEAD, so they are pinned to
+-- refs/review-mode/local/pr-<n> the moment they are seen — no update or
+-- removal can orphan them. Uncommitted changes are never touched without an
+-- explicit choice: when the PR head moves, the user picks between keeping the
+-- tree as-is, updating it with the work (stash + rebase --onto), or resetting
+-- it to the new head.
 local M = {}
 
 local core = require("review_mode.state")
@@ -39,6 +42,14 @@ end
 --- remote-tracking branch, since the base repo need not be any remote.
 function M.base_ref(pr)
   return "refs/review-mode/base/" .. pr
+end
+
+--- Commits made in a review tree live on a detached HEAD: removing or moving
+--- the tree would orphan them. They get pinned here first, so the work always
+--- has a name (it can be pushed later with
+--- `git push <remote> refs/review-mode/local/pr-<n>:<branch>`).
+function M.local_ref(pr)
+  return "refs/review-mode/local/pr-" .. pr
 end
 
 -- the shared .git of a clone (the main one, for a linked worktree too)
@@ -76,13 +87,15 @@ local function realpath(path)
   return vim.uv.fs_realpath(path) or path
 end
 
--- sync status check; "" means clean, nil means git failed, otherwise what is
--- there: uncommitted changes, or commits reachable from HEAD but from none of
--- `refs` and no branch, tag or remote.
-local function dirty_status(path, refs)
+-- sync status check; nil means git failed, {} means clean, otherwise
+-- { uncommitted = <porcelain>, commits = <log>, pinned = <ref|nil> }: what is
+-- uncommitted, plus commits reachable from HEAD but from none of `refs` and no
+-- branch, tag or remote. Those get pinned under `pin` on the spot so nothing
+-- below can orphan them.
+local function dirty_status(path, refs, pin)
   local status = util.system({ "git", "status", "--porcelain" }, { cwd = path })
-  if status ~= "" then
-    return status and ("uncommitted changes\n" .. status)
+  if status == nil then
+    return nil
   end
   -- on a branch, a tag or a remote, a commit outlives the tree; only commits on
   -- nothing but this detached HEAD would be orphaned
@@ -91,7 +104,31 @@ local function dirty_status(path, refs)
   if commits == nil then
     return nil
   end
-  return commits ~= "" and ("commits that are on no branch or remote and not in the PR\n" .. commits) or ""
+  if commits ~= "" and pin then
+    util.system({ "git", "update-ref", pin, "HEAD" }, { cwd = path })
+  end
+  if status == "" and commits == "" then
+    return {}
+  end
+  return {
+    uncommitted = status ~= "" and status or nil,
+    commits = commits ~= "" and commits or nil,
+    pinned = commits ~= "" and pin or nil,
+  }
+end
+
+local function dirty_description(status)
+  local parts = {}
+  if status.uncommitted then
+    parts[#parts + 1] = "uncommitted changes\n" .. status.uncommitted
+  end
+  if status.commits then
+    parts[#parts + 1] = "local commits"
+      .. (status.pinned and (" (kept at " .. status.pinned .. ")") or " that are on no branch or remote")
+      .. "\n"
+      .. status.commits
+  end
+  return table.concat(parts, "\n")
 end
 
 -- run one command inside the coroutine, resuming when it finishes
@@ -106,6 +143,76 @@ local function await(args, cwd)
   return coroutine.yield()
 end
 
+-- vim.ui.select inside the coroutine: resumes with the picked item or nil on
+-- dismiss. The select call itself is scheduled because some implementations
+-- (nvim's builtin) invoke the callback synchronously — resuming a still
+-- running coroutine would crash.
+local function await_select(items, prompt)
+  local co = coroutine.running()
+  vim.schedule(function()
+    vim.ui.select(items, { prompt = prompt }, function(choice)
+      local ok, failure = coroutine.resume(co, choice)
+      if not ok then
+        error(failure)
+      end
+    end)
+  end)
+  return coroutine.yield()
+end
+
+-- Move a dirty review tree to the fetched head while keeping its work:
+-- uncommitted state goes through a stash, local commits are replayed with
+-- rebase --onto (detached HEADs rebase fine). On any failure the tree is put
+-- back the way it was — work is never lost here.
+local function update_keeping_work(path, ctx, status)
+  local stashed = false
+  if status.uncommitted then
+    local _, err = await({ "git", "stash", "push", "--include-untracked", "-m", "review-mode" }, path)
+    if err then
+      return nil, err
+    end
+    stashed = true
+  end
+
+  local move_err
+  if status.commits then
+    -- the tree was last checked out at ctx.prior: replay what it added since
+    local upstream = ctx.prior or await({ "git", "merge-base", "HEAD", ctx.ref }, path)
+    if upstream then
+      _, move_err = await({ "git", "rebase", "--quiet", "--onto", ctx.ref, upstream }, path)
+      if move_err then
+        await({ "git", "rebase", "--abort" }, path)
+      else
+        await({ "git", "update-ref", M.local_ref(ctx.pr), "HEAD" }, path)
+      end
+    else
+      move_err = "no common history to rebase the local commits on"
+    end
+  else
+    _, move_err = await({ "git", "checkout", "--quiet", "--detach", ctx.ref }, path)
+  end
+  if move_err then
+    if stashed then
+      await({ "git", "stash", "pop", "--quiet" }, path)
+    end
+    return nil, move_err
+  end
+
+  if stashed then
+    local _, pop_err = await({ "git", "stash", "pop", "--quiet" }, path)
+    if pop_err then
+      vim.notify(
+        "Review Mode: "
+          .. path
+          .. " updated, but restoring the stashed changes failed — kept in the stash\n"
+          .. pop_err,
+        vim.log.levels.WARN
+      )
+    end
+  end
+  return true
+end
+
 local function default_worktree(ctx)
   local path = ctx.default_path
   if vim.uv.fs_stat(path) then
@@ -116,15 +223,46 @@ local function default_worktree(ctx)
     end
     -- the PR head it was last checked out at (ctx.prior) counts as the PR's own
     -- history, so a force-push alone does not make it look like local work
-    local status = dirty_status(path, { ctx.ref, ctx.prior })
+    local status = dirty_status(path, { ctx.ref, ctx.prior }, M.local_ref(ctx.pr))
     if status == nil then
       return nil, "could not read status of " .. path
     end
-    if status ~= "" then
-      vim.notify(
-        "Review Mode: " .. path .. " has " .. status .. "\nreviewing it as-is, not updated to the PR head",
-        vim.log.levels.WARN
+    if status.uncommitted or status.commits then
+      -- HEAD already contains the fetched head (as-is choice, or local work
+      -- already rebased on it): nothing to move it to — reuse and say what is
+      -- in there. Otherwise offer to update or reset, because the tree is
+      -- behind (or has diverged from) the PR's current head.
+      local _, ancestor_err = await({ "git", "merge-base", "--is-ancestor", ctx.ref, "HEAD" }, path)
+      if ancestor_err == nil then
+        vim.notify("Review Mode: " .. path .. " has " .. dirty_description(status), vim.log.levels.WARN)
+        return { path = path, reused = true, dirty = true }
+      end
+      local choice = await_select(
+        { "Review it as-is", "Update to the new PR head, keep my work", "Reset to the new PR head (discard my work)" },
+        path .. " has local work, and the PR head moved:\n" .. dirty_description(status)
       )
+      if choice == "Update to the new PR head, keep my work" then
+        local ok, err = update_keeping_work(path, ctx, status)
+        if not ok then
+          vim.notify("Review Mode: " .. err .. "\nreviewing it as-is", vim.log.levels.ERROR)
+        end
+        return { path = path, reused = true, dirty = true }
+      end
+      if choice == "Reset to the new PR head (discard my work)" then
+        local note = status.pinned and ("\nlocal commits stay at " .. status.pinned) or ""
+        if vim.fn.confirm("Discard the uncommitted work in " .. path .. "?" .. note, "&Discard\n&Cancel", 2) ~= 1 then
+          return { path = path, reused = true, dirty = true }
+        end
+        local _, err = await({ "git", "reset", "--quiet", "--hard", ctx.ref }, path)
+        if not err then
+          _, err = await({ "git", "clean", "-fd", "--quiet" }, path)
+        end
+        if err then
+          return nil, err
+        end
+        return { path = path, reused = true }
+      end
+      -- "Review it as-is" or dismissed
       return { path = path, reused = true, dirty = true }
     end
     local _, err = await({ "git", "checkout", "--quiet", "--detach", ctx.ref }, path)
@@ -285,13 +423,19 @@ function M.clean(pr)
       -- a tree whose name does not say which PR it holds excludes no PR ref, so
       -- any commit on nothing but its HEAD still counts (excluding "HEAD" here
       -- would exclude the very commits at risk)
-      local status = dirty_status(real, number and { M.ref(number) } or {})
+      local status = dirty_status(real, number and { M.ref(number) } or {}, number and M.local_ref(number))
       if real == session_root then
         refused[#refused + 1] = real .. ": the current review is using it (:ReviewModeStop first)"
-      elseif status ~= "" then
-        refused[#refused + 1] = real .. ": " .. (status or "status unavailable")
+      elseif status == nil or status.uncommitted then
+        refused[#refused + 1] = real .. ": " .. (status and dirty_description(status) or "status unavailable")
+      elseif status.commits and not status.pinned then
+        refused[#refused + 1] = real .. ": " .. dirty_description(status)
       else
-        removable[#removable + 1] = real
+        -- only pinned local commits: the work keeps its ref, the tree can go
+        removable[#removable + 1] = {
+          path = real,
+          note = status.pinned and ("  (local commits kept at " .. status.pinned .. ")") or "",
+        }
       end
     end
   end
@@ -304,23 +448,29 @@ function M.clean(pr)
     return
   end
 
-  local prompt = "Remove review worktrees?\n" .. table.concat(removable, "\n")
+  local prompt = "Remove review worktrees?\n"
+    .. table.concat(
+      vim.tbl_map(function(entry)
+        return entry.path .. entry.note
+      end, removable),
+      "\n"
+    )
   if vim.fn.confirm(prompt, "&Yes\n&No", 2) ~= 1 then
     return
   end
 
-  for _, path in ipairs(removable) do
+  for _, entry in ipairs(removable) do
     -- no --force: git refuses a tree that became dirty since the check
-    local _, err = util.system({ "git", "worktree", "remove", path }, { cwd = root })
+    local _, err = util.system({ "git", "worktree", "remove", entry.path }, { cwd = root })
     if err then
       vim.notify("Review Mode: " .. err, vim.log.levels.ERROR)
     else
-      local number = vim.fs.basename(path):match("^pr%-(%d+)$")
+      local number = vim.fs.basename(entry.path):match("^pr%-(%d+)$")
       if number then
         util.system({ "git", "update-ref", "-d", M.ref(number) }, { cwd = root })
         util.system({ "git", "update-ref", "-d", M.base_ref(number) }, { cwd = root })
       end
-      hooks.emit("checkout_removed", { path = path, pr = number })
+      hooks.emit("checkout_removed", { path = entry.path, pr = number })
     end
   end
 end

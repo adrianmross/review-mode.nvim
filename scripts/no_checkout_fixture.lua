@@ -121,8 +121,8 @@ assert(tree_count == 1, "second checkout created another worktree")
 assert(#vim.api.nvim_list_tabpages() == 2, "restarting a checkout review leaked a tabpage")
 
 -- 2b. a clean tree with a commit of its own (a trial suggestion committed on
--- its detached HEAD) is dirty too: moving HEAD or removing the tree would
--- orphan that commit
+-- its detached HEAD): the commit gets pinned to refs/review-mode/local/pr-123
+-- so nothing can orphan it — and with the pin in place the tree is removable
 git({ "commit", "-q", "--allow-empty", "-m", "my trial commit" }, tree)
 local my_commit = git({ "rev-parse", "HEAD" }, tree)
 notifications = {}
@@ -130,15 +130,23 @@ local committed = review("123")
 assert(committed.dirty, "a tree with a local commit was not reported dirty")
 assert(git({ "rev-parse", "HEAD" }, tree) == my_commit, "a tree with a local commit was moved to the PR head")
 assert(notified("my trial commit", vim.log.levels.WARN), "reusing a tree with a local commit did not say why")
+assert(
+  git({ "rev-parse", "--verify", "--quiet", "refs/review-mode/local/pr-123" }, user_repo) == my_commit,
+  "the local commit was not pinned"
+)
 pr.stop()
-vim.fn.confirm = function()
-  error("CheckoutClean asked to remove a tree holding a local commit")
+local pin_confirms = {}
+vim.fn.confirm = function(prompt)
+  pin_confirms[#pin_confirms + 1] = prompt
+  return 1
 end
-notifications = {}
 pr.checkout_clean("123")
-assert(vim.uv.fs_stat(tree), "CheckoutClean removed a tree holding a local commit")
-assert(notified("my trial commit", vim.log.levels.WARN), "CheckoutClean did not say which commit it kept")
-git({ "checkout", "-q", "--detach", feature_sha }, tree)
+assert(#pin_confirms == 1, "CheckoutClean did not ask before removing the pinned-commit tree")
+assert(not vim.uv.fs_stat(tree), "CheckoutClean did not remove the pinned-commit tree")
+assert(
+  git({ "rev-parse", "--verify", "--quiet", "refs/review-mode/local/pr-123" }, user_repo) == my_commit,
+  "removing the tree orphaned the pinned commit"
+)
 
 -- 2c. a review tree renamed by hand (no pr-<n> in its name) with a commit of
 -- its own is still refused: without a PR ref to exclude, its commit counts
@@ -154,31 +162,96 @@ assert(vim.uv.fs_stat(odd), "CheckoutClean removed a renamed tree holding a loca
 assert(notified("my odd commit", vim.log.levels.WARN), "CheckoutClean did not keep the renamed tree's commit")
 git({ "worktree", "remove", "--force", odd })
 
--- 3. a dirty tree is neither updated nor removed
-vim.fn.writefile({ "my local edit" }, vim.fs.joinpath(tree, "file.txt"))
-git({ "update-ref", "refs/pull/123/head", "main" })
-local third = review("123")
-assert(third.dirty, "dirty tree was not reported dirty")
-assert(git({ "rev-parse", "HEAD" }, tree) == feature_sha, "dirty tree was moved to the new PR head")
-assert(vim.fn.readfile(vim.fs.joinpath(tree, "file.txt"))[1] == "my local edit", "dirty edit was lost")
-assert(notified("uncommitted changes", vim.log.levels.WARN), "dirty reuse did not warn")
+-- 3. a dirty tree when the PR head moved gets asked what to do: keep as-is,
+-- update keeping the work, or reset to the new head
+local recreated = review("123")
+assert(not recreated.dirty, "recreated tree is not clean")
 
-local confirms = {}
-vim.fn.confirm = function(prompt)
-  confirms[#confirms + 1] = prompt
-  return 1
+-- the pull ref always moves forward — a new commit on the user's feature
+-- branch — like a real PR update
+local function move_pr_head()
+  git({ "commit", "-q", "--allow-empty", "-m", "pr head moved" }, user_repo)
+  local sha = git({ "rev-parse", "HEAD" }, user_repo)
+  git({ "update-ref", "refs/pull/123/head", "HEAD" }, user_repo)
+  return sha
 end
 
--- the active review's tree is refused even if clean-looking, and dirty trees are refused
+vim.fn.writefile({ "my local edit" }, vim.fs.joinpath(tree, "file.txt"))
+local moved_sha = move_pr_head()
+
+local select_prompts = {}
+local select_choice = "Review it as-is"
+vim.ui.select = function(items, opts, callback)
+  select_prompts[#select_prompts + 1] = opts and opts.prompt
+  callback(select_choice)
+end
+
+-- 3a. keep as-is: nothing moves
+local third = review("123")
+assert(third.dirty, "dirty tree was not reported dirty")
+assert(git({ "rev-parse", "HEAD" }, tree) == feature_sha, "as-is moved the tree to the new PR head")
+assert(vim.fn.readfile(vim.fs.joinpath(tree, "file.txt"))[1] == "my local edit", "dirty edit was lost")
+assert(
+  select_prompts[#select_prompts] and select_prompts[#select_prompts]:find("uncommitted changes", 1, true),
+  "the moved-head prompt did not describe the work"
+)
 pr.stop()
-assert(vim.api.nvim_get_current_tabpage() == origin_tab, "stop did not return to the origin tab")
+
+-- uncommitted work still refuses removal, without even asking
 notifications = {}
+local refused_confirms = 0
+vim.fn.confirm = function()
+  refused_confirms = refused_confirms + 1
+  return 1
+end
 pr.checkout_clean()
 assert(vim.uv.fs_stat(tree), "CheckoutClean removed a dirty tree")
-assert(#confirms == 0, "CheckoutClean asked to remove a dirty tree")
+assert(refused_confirms == 0, "CheckoutClean asked to remove a dirty tree")
 assert(notified("uncommitted changes", vim.log.levels.WARN), "CheckoutClean did not say why it refused")
 
+-- 3b. update keeping the work: stash → move to the new head → pop
+select_choice = "Update to the new PR head, keep my work"
+local updated = review("123")
+assert(updated.reused, "update-keep did not reuse the tree")
+assert(git({ "rev-parse", "HEAD" }, tree) == moved_sha, "update-keep did not move HEAD to the new head")
+assert(
+  vim.fn.readfile(vim.fs.joinpath(tree, "file.txt"))[1] == "my local edit",
+  "update-keep lost the uncommitted edit"
+)
+assert(git({ "stash", "list" }, tree) == "", "update-keep left a stash behind")
+pr.stop()
+
+-- 3c. local commits are replayed onto the new head and stay pinned
+git({ "commit", "-q", "-am", "wip on the pr tree" }, tree)
+local newer_sha = move_pr_head()
+review("123")
+local wip_sha = git({ "rev-parse", "HEAD" }, tree)
+assert(git({ "log", "-1", "--format=%s" }, tree) == "wip on the pr tree", "update-keep dropped the local commit")
+assert(git({ "rev-parse", "HEAD^" }, tree) == newer_sha, "update-keep did not replay onto the new head")
+assert(git({ "status", "--porcelain" }, tree) == "", "update-keep left the tree dirty")
+assert(
+  git({ "rev-parse", "--verify", "--quiet", "refs/review-mode/local/pr-123" }, user_repo) == wip_sha,
+  "the replayed commit was not re-pinned"
+)
+pr.stop()
+
+-- 3d. reset discards the tree's work — pinned commits survive it
+local newest_sha = move_pr_head()
+vim.fn.confirm = function()
+  return 1
+end
+select_choice = "Reset to the new PR head (discard my work)"
+review("123")
+assert(git({ "rev-parse", "HEAD" }, tree) == newest_sha, "reset did not land on the new head")
+assert(git({ "status", "--porcelain" }, tree) == "", "reset left the tree dirty")
+assert(
+  git({ "rev-parse", "--verify", "--quiet", "refs/review-mode/local/pr-123" }, user_repo) == wip_sha,
+  "reset lost the pinned commits"
+)
+pr.stop()
+
 -- 4. a clean tree is removed only after confirmation
+local confirms = {}
 git({ "checkout", "--", "file.txt" }, tree)
 vim.fn.confirm = function(prompt)
   confirms[#confirms + 1] = prompt
@@ -209,7 +282,10 @@ assert(hooked.path == alt, "prepare_checkout path was not used")
 assert(real(api.session().root) == real(alt), "session is not rooted at the hook's path")
 assert(not vim.uv.fs_stat(tree), "default worktree was created despite the hook")
 assert(seen.pr == "123" and seen.repo == "owner/repo" and seen.base == "main", "hook ctx is missing PR context")
-assert(seen.head == feature_sha and seen.ref == "refs/review-mode/pr/123", "hook ctx is missing head/ref")
+assert(
+  seen.head == git({ "rev-parse", "refs/pull/123/head" }, user_repo) and seen.ref == "refs/review-mode/pr/123",
+  "hook ctx is missing head/ref"
+)
 assert(real(seen.default_path) == real(tree) or seen.default_path == tree, "hook ctx default_path is wrong")
 assert(real(seen.root) == real(user_repo), "hook ctx root is wrong")
 pr.stop()

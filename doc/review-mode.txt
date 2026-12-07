@@ -617,9 +617,10 @@ COMMANDS                                                *review-mode-commands*
         stdpath("cache")/review-mode/worktrees/{owner}_{repo}-{clone}/pr-{number}
         ({clone} is a short hash of the local clone, so clones never share a
         tree), and opens the review in its own tabpage with a tab-local cwd.
-        The current checkout, branch and working tree are untouched. Set the
-        hooks.prepare_checkout override to create the worktree with your own
-        tool and return its path instead.
+        The current checkout, branch and working tree are untouched. Commits
+        made in the tree are pinned to refs/review-mode/local/pr-{number} so
+        they can never be orphaned. Set the hooks.prepare_checkout override to
+        create the worktree with your own tool and return its path instead.
 
                                                             *:ReviewModeInbox*
 :ReviewModeInbox [requested | mine | all]
@@ -638,11 +639,16 @@ COMMANDS                                                *review-mode-commands*
         Remove review worktrees created by |:ReviewModeCheckout|, after a
         confirmation. [pr] is a number, #number or PR URL. A worktree whose
         directory was deleted by hand is reported as prunable. Worktrees with
-        uncommitted changes or with commits on no branch, tag or remote and
-        not in the PR (a committed trial suggestion, say), and the one the
-        current session is using, are refused and listed. A dirty worktree is
-        also never updated: reviewing its PR again reuses it as it stands and
-        warns.
+        uncommitted changes, and the one the current session is using, are
+        refused and listed. Commits made in a review tree live on a detached
+        HEAD, so they are pinned to refs/review-mode/local/pr-{number}: a tree
+        whose only work is pinned commits is removable, the ref says where the
+        commits went.
+
+        A dirty worktree is never updated silently. When the PR head has
+        moved, reviewing its PR again offers the choice: keep it as-is, update
+        it keeping the work (stash + rebase --onto), or reset it to the new
+        head.
 
                                                          *:ReviewModeQuickfix*
 :ReviewModeQuickfix [unresolved|all]
