@@ -93,6 +93,42 @@ panel.delete_comment()
 for _, draft in ipairs(api.pending()) do
   assert(draft.id ~= doomed.id, "delete did not drop the pending comment")
 end
+
+-- P posts one draft on its own, and drops it only once it has posted
+local posted = {}
+local unsubscribe = api.on("comment_posted", function(ctx)
+  posted[#posted + 1] = ctx
+end)
+local solo = assert(api.add_pending({ path = "file.txt", line = 6, body = "post me now" }))
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 6, 0 })
+panel.open_panel()
+wait_for(function()
+  return panel.panel_win() ~= nil and vim.api.nvim_win_is_valid(panel.panel_win())
+end, "panel did not open")
+vim.api.nvim_set_current_win(panel.panel_win())
+local found
+for row, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+  if line:find("post me now", 1, true) then
+    found = row
+  end
+end
+assert(found, "the pending comment is not in the panel")
+vim.api.nvim_win_set_cursor(0, { found, 0 })
+vim.api.nvim_feedkeys("P", "mx", false)
+wait_for(function()
+  return #posted == 1
+end, "P did not post the pending comment")
+assert(
+  posted[1].kind == "comment" and posted[1].path == "file.txt" and posted[1].line == 6,
+  "P posted the wrong comment"
+)
+for _, draft in ipairs(api.pending()) do
+  assert(draft.id ~= solo.id, "a posted comment stayed pending")
+end
+assert(#api.pending() == 2, "posting one draft touched the others")
+unsubscribe()
+panel.close_panel()
 vim.fn.confirm = confirm
 
 -- drafts persist through the end of the session

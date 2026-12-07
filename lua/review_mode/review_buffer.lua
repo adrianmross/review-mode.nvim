@@ -14,7 +14,7 @@ local hooks = require("review_mode.hooks")
 
 local name = "review-mode://review"
 local body_marker = "── Review body (everything below is sent with the review) ──"
-local hint = "<CR> jump · dd drop · C-s comment · C-a approve · C-x request changes · q close"
+local hint = "<CR> jump · dd drop · P post now · C-s comment · C-a approve · C-x request changes · q close"
 
 local events = { comment = "COMMENT", approve = "APPROVE", request_changes = "REQUEST_CHANGES" }
 
@@ -123,6 +123,19 @@ local function jump()
   end
   vim.cmd("aboveleft split")
   api.goto_file(draft.path, draft.end_line)
+end
+
+local function post_now()
+  local draft = draft_at_cursor()
+  if not draft then
+    return
+  end
+  local where = string.format("%s:%d", draft.path, draft.end_line)
+  local prompt = string.format("Post this comment now?\n\n  %s  %s\n", where, draft.body:match("[^\n]*"))
+  if vim.fn.confirm(prompt, "&Post\n&Keep pending", 2) ~= 1 then
+    return
+  end
+  api.post_pending(draft.id)
 end
 
 local function drop()
@@ -260,6 +273,7 @@ function M.open()
   end
   map("<CR>", jump)
   map("dd", drop)
+  map("P", post_now)
   map("q", M.close)
   map("<C-s>", function()
     M.submit("comment")

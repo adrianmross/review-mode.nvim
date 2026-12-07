@@ -217,6 +217,8 @@ Keys inside the panel:
         +       react to the comment under the cursor
         e       edit your comment under the cursor in a draft buffer
         dd      delete your comment under the cursor, after a confirmation
+        P       post the pending comment under the cursor now, on its own,
+                after a confirmation (no review needed)
         c       switch between the threads and the PR conversation
                 |review-mode-conversation|
         s       open the pending review buffer |review-mode-pending|
@@ -308,6 +310,7 @@ typed below the marker line.
 
         <CR>    jump to the draft's line
         dd      drop the draft under the cursor, after a confirmation
+        P       post the draft under the cursor now as its own comment
                 (elsewhere, an ordinary dd)
         <C-s>   submit as a COMMENT review
         <C-a>   submit as an APPROVE review
@@ -1260,6 +1263,7 @@ Pending review ~
   api.add_pending(opts)       queue a new comment
   api.can_add_pending()       false where add_pending would refuse
   api.update_pending(id, body) replace a draft's body
+  api.post_pending(id, cb)    post one draft now, without a review
   api.remove_pending(id) / api.discard_pending()
   api.submit_review(opts, cb) submit the drafts as one review
 

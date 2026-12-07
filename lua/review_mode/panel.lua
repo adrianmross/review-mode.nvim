@@ -143,7 +143,7 @@ local function suggestion_context(target, thread)
   return vim.api.nvim_buf_get_lines(target.buf, first - 1, last, false)
 end
 
-local panel_hint = "r reply · R new thread · e edit · dd delete · + react · "
+local panel_hint = "r reply · R new thread · e edit · dd delete · P post pending now · + react · "
   .. "x resolve · a apply · s review · o open · <CR> jump · q close"
   .. " · p preview · A accept all · za fold · ]r message · ]] thread · c conversation"
 
@@ -898,6 +898,18 @@ local function edit_comment(thread, comment, target)
   })
 end
 
+local function post_pending_now(comment)
+  if not (comment and comment.draft_id) then
+    vim.notify("Review Mode: P posts a pending comment; this one is already posted", vim.log.levels.WARN)
+    return
+  end
+  local first = vim.trim((comment.body or ""):match("([^\n]+)") or "")
+  if vim.fn.confirm(string.format("Post this comment now?\n\n  %s\n", first), "&Post\n&Keep pending", 2) ~= 1 then
+    return
+  end
+  api.post_pending(comment.draft_id)
+end
+
 local function delete_comment(comment)
   if comment and comment.draft_id then
     local first = vim.trim((comment.body or ""):match("([^\n]+)") or "")
@@ -1021,6 +1033,9 @@ local function apply_panel_keys(bufnr)
   end)
   map("dd", function()
     delete_comment(select(2, panel_comment_at_cursor()))
+  end)
+  map("P", function()
+    post_pending_now(select(2, panel_comment_at_cursor()))
   end)
   -- the review buffer is a sibling UI module, loaded lazily
   map("s", function()
