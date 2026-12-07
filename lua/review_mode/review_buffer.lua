@@ -212,12 +212,15 @@ function M.submit(kind)
     return
   end
 
-  api.submit_review({ event = event, body = body }, function(ok, err)
+  api.submit_review({ event = event, body = body }, function(ok, err, url)
     if not ok then
       vim.notify("Review Mode review failed: " .. tostring(err or "unknown error"), vim.log.levels.ERROR)
       return
     end
-    vim.notify(string.format("Submitted review (%s, %d comment%s)", event, count, count == 1 and "" or "s"))
+    util.announce_posted(
+      string.format("Submitted review (%s, %d comment%s)", event, count, count == 1 and "" or "s"),
+      url
+    )
     M.close()
   end)
 end

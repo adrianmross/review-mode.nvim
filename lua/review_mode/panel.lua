@@ -680,13 +680,13 @@ local function reply_to_thread(thread, target)
     prompt = string.format("Post this reply to %s?", thread.path or "the thread"),
     source = panel_source(thread, target),
     submit = function(body)
-      api.reply({ thread_id = thread.id, comment_id = first_comment.id, body = body }, function(ok, err)
+      api.reply({ thread_id = thread.id, comment_id = first_comment.id, body = body }, function(ok, err, url)
         if not ok then
           vim.notify("Review Mode reply failed: " .. tostring(err or "unknown error"), vim.log.levels.ERROR)
           util.keep_text(body)
           return
         end
-        vim.notify("Submitted PR thread reply")
+        util.announce_posted("Submitted PR thread reply", url)
       end)
     end,
   })
@@ -699,13 +699,13 @@ local function comment_on_conversation()
     prompt = "Post this comment to the PR conversation?",
     source = panel_source(nil, ui.panel_target),
     submit = function(body)
-      api.reply_conversation(body, function(ok, err)
+      api.reply_conversation(body, function(ok, err, url)
         if not ok then
           vim.notify("Review Mode conversation: " .. tostring(err or "unknown error"), vim.log.levels.ERROR)
           util.keep_text(body)
           return
         end
-        vim.notify("Posted a comment on the PR conversation")
+        util.announce_posted("Posted a comment on the PR conversation", url)
       end)
     end,
   })
@@ -859,8 +859,8 @@ local function edit_comment(thread, comment, target)
   if comment and comment.draft_id then
     open_composer({
       name = "edit",
-      title = "Edit your pending comment",
-      prompt = "Save this pending comment?",
+      title = "Edit your pending comment (not posted until you submit the review)",
+      prompt = "Save this pending comment? It is not posted until you submit the review.",
       source = panel_source(thread, target),
       default = vim.split(comment.body or "", "\n", { plain = true }),
       submit = function(body)
@@ -870,7 +870,7 @@ local function edit_comment(thread, comment, target)
           util.keep_text(body)
           return
         end
-        vim.notify("Edited pending comment")
+        vim.notify("Saved pending comment (not posted yet; submit the review to post it)")
       end,
     })
     return

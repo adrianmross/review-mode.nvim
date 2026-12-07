@@ -1310,7 +1310,7 @@ argument and the autocommand's `data`.
   viewed_changed       ReviewModeViewedChanged       viewed state changes
   panel_open           ReviewModePanelOpen           the panel opens
   panel_close          ReviewModePanelClose          the panel closes
-  comment_posted       ReviewModeCommentPosted       a comment or reply posts
+  comment_posted       ReviewModeCommentPosted       a comment or reply posts (url)
   thread_resolved      ReviewModeThreadResolved      a thread is (un)resolved
   checkout_ready       ReviewModeCheckoutReady       a PR worktree is ready
   checkout_removed     ReviewModeCheckoutRemoved     a review worktree is gone
@@ -1318,7 +1318,7 @@ argument and the autocommand's `data`.
   comment_edited       ReviewModeCommentEdited       you edit a comment
   comment_deleted      ReviewModeCommentDeleted      you delete a comment
   pending_changed      ReviewModePendingChanged      pending comments change
-  review_submitted     ReviewModeReviewSubmitted     a review is submitted
+  review_submitted     ReviewModeReviewSubmitted     a review is submitted (url)
   suggestion_accepted  ReviewModeSuggestionAccepted  a trial is applied
   suggestion_reverted  ReviewModeSuggestionReverted  a trial is reverted
   ci_loaded            ReviewModeCiLoaded            CI annotations arrive

@@ -260,7 +260,7 @@ case "$1 $2" in
     if [[ -n "${REVIEW_MODE_REVIEW_CAPTURE:-}" ]]; then
       cp "$input" "$REVIEW_MODE_REVIEW_CAPTURE"
     fi
-    printf '{"id":500,"state":"COMMENTED"}\n'
+    printf '{"id":500,"state":"COMMENTED","html_url":"https://github.com/owner/repo/pull/123#pullrequestreview-500"}\n'
     ;;
   # Conditional comment fetch. "--include" is passed immediately after "api", so
   # this branch owns those calls without touching the plain ones above. Real gh
