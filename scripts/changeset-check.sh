@@ -42,11 +42,15 @@ for path in "${changed_files[@]}"; do
   esac
 done
 
-if git log --format=%s "$base_ref"..HEAD | grep -Eq '^(feat|fix|perf)(\([^)]+\))?!?: '; then
+# Captured before grep: `git log | grep -q` under pipefail can report failure
+# when grep exits on an early match and git dies of SIGPIPE still writing.
+log_subjects="$(git log --format=%s "$base_ref"..HEAD)"
+if grep -Eq '^(feat|fix|perf)(\([^)]+\))?!?: ' <<<"$log_subjects"; then
   has_release_commit=1
 fi
 
-if git log --format=%B "$base_ref"..HEAD | grep -Eq '(^BREAKING CHANGE:|^BREAKING-CHANGE:)'; then
+log_bodies="$(git log --format=%B "$base_ref"..HEAD)"
+if grep -Eq '(^BREAKING CHANGE:|^BREAKING-CHANGE:)' <<<"$log_bodies"; then
   has_release_commit=1
 fi
 
