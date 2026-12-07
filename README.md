@@ -197,7 +197,7 @@ layer goes.
 
 | key | action |
 |---|---|
-| `<leader>rt` | toggle the thread panel |
+| `<leader>rt` | open the thread on this line (or toggle the thread panel) |
 | `<leader>rr` | comment: on a line you edited, suggests your edit; else replies to the thread on this line, or starts one where there is none (a visual range always starts one) |
 | `<leader>rR` | start a new thread here, even over an existing one |
 | `<leader>rx` | resolve / unresolve the thread on this line |
@@ -210,9 +210,12 @@ layer goes.
 | `<leader>rq` | end the review |
 
 `r` is the comment letter throughout: `<leader>rr` comments, `]r` moves between
-threads, and the panel's keys are the session keys without `<leader>r` (`r`,
-`R`, `x`, `s`). A line with several threads asks which to reply to, or whether
-to start another. `:ReviewModeComment` and `:ReviewModeReply` stay explicit.
+threads (in the panel too, where `]m` moves between comments), and the panel's
+keys are the session keys without `<leader>r` (`r`, `R`, `x`, `s`). A line with
+several threads asks which to reply to, or whether to start another.
+`:ReviewModeComment` and `:ReviewModeReply` stay explicit. `<leader>rt` goes
+into the thread on the cursor line; the panel's winbar shows only the keys that
+act on the comment under the cursor, and `?` lists them all.
 
 Neither layer takes `<Tab>`/`<S-Tab>` or `gt`: buffer-cycling plugins such as
 bufferline use the first two, `gt` is Vim's `:tabnext`, and a checkout review
