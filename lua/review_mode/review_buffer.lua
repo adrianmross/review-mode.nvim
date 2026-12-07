@@ -14,7 +14,9 @@ local hooks = require("review_mode.hooks")
 
 local name = "review-mode://review"
 local body_marker = "── Review body (everything below is sent with the review) ──"
-local hint = "<CR> jump · dd drop · P post now · C-s comment · C-a approve · C-x request changes · q close"
+local hint = "<CR> jump · e edit · P post now · dd drop · C-s submit review · ? more"
+local hint_full = "<CR> jump to the code · e edit · P post this one now · dd drop · "
+  .. "C-s submit as comment · C-a approve · C-x request changes · q close · ? less"
 
 local events = { comment = "COMMENT", approve = "APPROVE", request_changes = "REQUEST_CHANGES" }
 
@@ -136,6 +138,13 @@ local function post_now()
     return
   end
   api.post_pending(draft.id)
+end
+
+local function edit()
+  local draft = draft_at_cursor()
+  if draft then
+    require("review_mode.panel").edit_pending(draft)
+  end
 end
 
 local function drop()
@@ -274,6 +283,10 @@ function M.open()
   map("<CR>", jump)
   map("dd", drop)
   map("P", post_now)
+  map("e", edit)
+  map("?", function()
+    vim.wo.winbar = "Review  │  " .. (vim.wo.winbar:find("? more", 1, true) and hint_full or hint)
+  end)
   map("q", M.close)
   map("<C-s>", function()
     M.submit("comment")

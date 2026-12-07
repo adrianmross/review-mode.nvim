@@ -156,7 +156,8 @@ assert(text:match("one question about the cache"), "the review body did not rend
 assert(text:match(" carol  owner · approved · "), "the review's state did not render: " .. text)
 assert(text:match(" alice  member · "), "an issue comment lost its author styling: " .. text)
 assert(text:match("👍 2"), "reactions did not render: " .. text)
-assert(text:match("r comment · c back to threads"), "the conversation hint is missing: " .. text)
+local bar = vim.wo[panel.panel_win()].winbar
+assert(bar:find("r comment · c back to threads", 1, true), "the conversation keys are missing: " .. bar)
 
 -- c goes back to the threads
 toggle()

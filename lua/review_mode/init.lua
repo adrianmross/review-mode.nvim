@@ -1166,7 +1166,7 @@ end
 
 -- Readable names for which-key and :map, keyed by action
 local session_key_desc = {
-  toggle_panel = "Review: toggle thread panel",
+  toggle_panel = "Review: open the thread on this line (or toggle the panel)",
   comment_or_reply = "Review: comment (replies to a thread on the line)",
   comment = "Review: new thread on line/range",
   reply = "Review: reply to thread",

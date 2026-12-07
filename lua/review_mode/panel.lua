@@ -143,9 +143,16 @@ local function suggestion_context(target, thread)
   return vim.api.nvim_buf_get_lines(target.buf, first - 1, last, false)
 end
 
-local panel_hint = "r reply · R new thread · e edit · dd delete · P post pending now · + react · "
-  .. "x resolve · a apply · s review · o open · <CR> jump · q close"
-  .. " · p preview · A accept all · za fold · ]r message · ]] thread · c conversation"
+-- Every panel key, grouped, shown in the panel when ? is pressed. The winbar
+-- shows only the keys that act on the comment under the cursor (panel_keys_bar).
+local panel_keys_full = table.concat({
+  "Comment   r reply · R new thread on this line · e edit · dd delete (or drop a pending one)"
+    .. " · P post a pending comment now · + react · y copy link",
+  "Thread    x resolve/unresolve · o open on GitHub · <CR> jump to the code",
+  "Suggest   gp preview · a apply to your file (a again undoes) · A apply all",
+  "Move      ]r [r thread · ]m [m comment · za fold",
+  "View      c PR conversation · s pending review · <C-l> reload · q close · ? hide keys",
+}, "\n")
 
 -- Folds -----------------------------------------------------------------------
 --
@@ -207,7 +214,10 @@ local function apply_folds(folds)
   end)
 end
 
-local conversation_hint = "r comment · c back to threads · za fold · <C-l> reload · q close"
+local conversation_keys_full = table.concat({
+  "r comment on the PR · y copy link · o open on GitHub · za fold",
+  "c back to threads · <C-l> reload · q close · ? hide keys",
+}, "\n")
 
 -- The conversation is the PR's own discussion, not a thread on a line: it is a
 -- view of the whole panel (toggled with `c`) rather than something the cursor
@@ -227,7 +237,7 @@ local function render_conversation(width)
     width = width,
     empty = session and session.provider == "local" and "A local review has no PR conversation"
       or "No PR conversation yet",
-    hint = conversation_hint,
+    hint = ui.show_keys and conversation_keys_full or nil,
     collapse = collapse,
   })
   write_render(ui.panel_buf, lines, marks)
@@ -236,7 +246,7 @@ local function render_conversation(width)
   -- nothing: the conversation is one flat list, which j and k already walk
   ui.panel_threads, ui.panel_rows, ui.panel_comment_rows = {}, {}, {}
   ui.panel_target = panel_target()
-  vim.wo[ui.panel_win].winbar = "PR conversation"
+  M.refresh_keys_bar()
 end
 
 local function render_panel()
@@ -249,7 +259,6 @@ local function render_panel()
   if ui.conversation then
     return render_conversation(width)
   end
-  vim.wo[ui.panel_win].winbar = "PR threads"
   local target = panel_target()
   local threads, empty = {}, "No PR file in focus"
 
@@ -277,7 +286,7 @@ local function render_panel()
   local lines, marks, rows, comment_rows, folds = api.render_threads(threads, {
     width = width,
     empty = empty,
-    hint = panel_hint,
+    hint = ui.show_keys and panel_keys_full or nil,
     collapse = collapse,
   })
 
@@ -299,6 +308,7 @@ local function render_panel()
     end
     pcall(vim.api.nvim_win_set_cursor, ui.panel_win, { row + 1, 0 })
   end
+  M.refresh_keys_bar()
 end
 
 function M.schedule_refresh()
@@ -356,6 +366,47 @@ local function panel_comment_at_cursor()
     end
   end
   return thread, best
+end
+
+--- The keys that act on what the cursor is on, for the winbar: a pending
+--- comment, your own comment, someone else's, a suggestion, or no thread.
+function M.keys_bar()
+  if ui.conversation then
+    return "r comment · c back to threads · ? more"
+  end
+  local thread, comment = panel_comment_at_cursor()
+  if not thread then
+    return "R new thread here · c PR conversation · ? more"
+  end
+  -- a suggestion's keys come right after the first, ahead of resolve and open
+  local suggestion = api.suggestion(thread.comments[1]) and { "gp preview", "a apply" } or {}
+  local keys
+  if comment and comment.draft_id then
+    keys = { "e edit", "P post now", "dd drop", "s pending review" }
+  else
+    keys = { "r reply" }
+    vim.list_extend(keys, suggestion)
+    if comment and comment.viewer_did_author then
+      vim.list_extend(keys, { "e edit", "dd delete" })
+    else
+      keys[#keys + 1] = "+ react"
+    end
+    keys[#keys + 1] = thread.is_resolved and "x unresolve" or "x resolve"
+    keys[#keys + 1] = "o open on GitHub"
+  end
+  -- most useful first: drop from the end until it fits, keeping "? more"
+  local width = panel_is_open() and vim.api.nvim_win_get_width(ui.panel_win) - 1 or math.huge
+  while #keys > 1 and vim.fn.strdisplaywidth(table.concat(keys, " · ") .. " · ? more") > width do
+    table.remove(keys)
+  end
+  keys[#keys + 1] = "? more"
+  return table.concat(keys, " · ")
+end
+
+function M.refresh_keys_bar()
+  if panel_is_open() then
+    vim.wo[ui.panel_win].winbar = M.keys_bar()
+  end
 end
 
 -- Composer -------------------------------------------------------------------
@@ -610,9 +661,13 @@ local function open_composer(opts)
   vim.bo[bufnr].filetype = "markdown"
   vim.api.nvim_buf_set_name(bufnr, "review-mode://" .. (opts.name or "draft"))
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, opts.default or { "" })
-  vim.wo[ui.composer_win].winbar = opts.title
-    .. "  │  C-s post  C-r quote  C-g suggest  q cancel"
-    .. (opts.pend and "  C-p pending" or "")
+  local short = opts.save_label or "C-s post"
+  local full = short
+    .. " · C-r quote the code · C-g suggest a change"
+    .. (opts.pend and " · C-p save as pending" or "")
+    .. " · q cancel"
+  local brief = short .. (opts.pend and " · C-p save as pending" or "") .. " · q cancel · ? more"
+  vim.wo[ui.composer_win].winbar = opts.title .. "  │  " .. brief
   vim.wo[ui.composer_win].wrap = true
 
   local function map(mode, lhs, rhs)
@@ -622,6 +677,10 @@ local function open_composer(opts)
   map("n", "q", M.composer_cancel)
   map({ "n", "i" }, "<C-r>", M.composer_reference)
   map({ "n", "i" }, "<C-g>", M.composer_suggest)
+  map("n", "?", function()
+    local bar = vim.wo[ui.composer_win].winbar
+    vim.wo[ui.composer_win].winbar = opts.title .. "  │  " .. (bar:find("? more", 1, true) and full or brief)
+  end)
   if opts.pend then
     map({ "n", "i" }, "<C-p>", M.composer_pend)
   end
@@ -859,7 +918,8 @@ local function edit_comment(thread, comment, target)
   if comment and comment.draft_id then
     open_composer({
       name = "edit",
-      title = "Edit your pending comment (not posted until you submit the review)",
+      title = "Edit pending comment (not posted yet)",
+      save_label = "C-s save",
       prompt = "Save this pending comment? It is not posted until you submit the review.",
       source = panel_source(thread, target),
       default = vim.split(comment.body or "", "\n", { plain = true }),
@@ -983,26 +1043,46 @@ local function apply_panel_keys(bufnr)
     apply_thread_suggestion(panel_thread_at_cursor(), ui.panel_target)
   end)
   -- suggestions
-  map("p", function()
+  map("gp", function()
     M.preview_suggestion("inline")
   end)
   map("A", function()
     M.accept_all_suggestions()
   end)
   map("o", function()
-    open_thread_url(panel_thread_at_cursor())
+    local thread, comment = panel_comment_at_cursor()
+    if comment and comment.url then
+      util.open_url(comment.url)
+    else
+      open_thread_url(thread)
+    end
   end)
+  -- ]r moves between threads here as it does in the code; ]m between comments
   map("]r", function()
-    panel_move(1, true)
-  end)
-  map("[r", function()
-    panel_move(-1, true)
-  end)
-  map("]]", function()
     panel_move(1)
   end)
-  map("[[", function()
+  map("[r", function()
     panel_move(-1)
+  end)
+  map("]m", function()
+    panel_move(1, true)
+  end)
+  map("[m", function()
+    panel_move(-1, true)
+  end)
+  map("y", function()
+    local _, comment = panel_comment_at_cursor()
+    if not (comment and comment.url) then
+      vim.notify("Review Mode: no link here (a pending comment has none until it posts)", vim.log.levels.WARN)
+      return
+    end
+    vim.fn.setreg('"', comment.url)
+    pcall(vim.fn.setreg, "+", comment.url)
+    vim.notify("Copied comment link: " .. comment.url)
+  end)
+  map("?", function()
+    ui.show_keys = not ui.show_keys
+    render_panel()
   end)
   -- Vim's own fold keys, as the diff uses them; each one records what it did,
   -- so the next render re-applies it instead of snapping the block shut.
@@ -1118,6 +1198,12 @@ function M.open_panel()
   vim.wo[ui.panel_win].wrap = false
   vim.wo[ui.panel_win].cursorline = true
   apply_panel_keys(bufnr)
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    buffer = bufnr,
+    callback = function()
+      M.refresh_keys_bar()
+    end,
+  })
 
   vim.api.nvim_create_autocmd("WinClosed", {
     pattern = tostring(ui.panel_win),
@@ -1493,6 +1579,11 @@ local function focused_own_comment()
   return thread, thread.comments[#thread.comments], target
 end
 
+--- Edit a pending draft ({ id, body }) in the composer.
+function M.edit_pending(draft)
+  edit_comment(nil, { draft_id = draft.id, body = draft.body }, nil)
+end
+
 --- Edit your most recent comment on the current line through the draft buffer.
 function M.edit_comment()
   edit_comment(focused_own_comment())
@@ -1503,12 +1594,26 @@ function M.delete_comment()
   delete_comment(select(2, focused_own_comment()))
 end
 
+--- From the code: go into the thread on this line, opening the panel if it is
+--- closed. With no thread on the line it toggles the panel, as does pressing
+--- it from inside the panel.
 function M.toggle_panel()
-  if panel_is_open() then
+  local in_panel = panel_is_open() and vim.api.nvim_get_current_win() == ui.panel_win
+  local target = not in_panel and panel_target()
+  local on_line = target and #api.threads_at(target.path, target.line) > 0
+  if panel_is_open() and not on_line then
     M.close_panel()
     return
   end
-  M.open_panel()
+  if not panel_is_open() then
+    M.open_panel()
+  end
+  if on_line and panel_is_open() then
+    render_panel()
+    vim.api.nvim_set_current_win(ui.panel_win)
+    pcall(vim.api.nvim_win_set_cursor, ui.panel_win, { 1, 0 })
+    M.refresh_keys_bar()
+  end
 end
 
 function M.panel_is_open()

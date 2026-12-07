@@ -115,6 +115,12 @@ for row, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
 end
 assert(found, "the pending comment is not in the panel")
 vim.api.nvim_win_set_cursor(0, { found, 0 })
+local pending_bar = vim.wo.winbar
+assert(
+  pending_bar:find("P post now", 1, true) and pending_bar:find("dd drop", 1, true),
+  "pending keys missing: " .. pending_bar
+)
+assert(not pending_bar:find("r reply", 1, true), "a pending comment offered reply: " .. pending_bar)
 vim.api.nvim_feedkeys("P", "mx", false)
 wait_for(function()
   return #posted == 1

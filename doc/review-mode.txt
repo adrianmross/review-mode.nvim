@@ -78,7 +78,7 @@ Session keys are installed by :ReviewMode and removed by :ReviewModeStop. They
 stay while you step out of the mode, since <leader> keys shadow nothing in
 stock Vim (see session.keys to change them):
 
-        <leader>rt      toggle the thread panel |review-mode-panel|
+        <leader>rt      open the thread on this line, or toggle the panel |review-mode-panel|
         <leader>rr      comment: on a line you edited, suggest the edit;
                         else reply to the thread on this line, or start
                         one where there is none; a visual range always
@@ -195,36 +195,60 @@ conversation off screen. It shows as a one-line summary, >
 opened with Vim's own fold keys: `za` `zo` `zc` for one block, `zR` `zM` for
 all. Any other fenced block of four lines or more folds the same way. The
 panel re-renders as the cursor moves and remembers what you opened, so a block
-stays open until you close it; `p` and `a` act on the thread, not on the
+stays open until you close it; `gp` and `a` act on the thread, not on the
 rendered lines, so they work on a folded block too. Set
 panel.collapse_suggestions = false to draw every block out in full.
 
+Words: a thread is a discussion pinned to lines of code; a comment is one
+entry in a thread or in the conversation; a reply is a comment added to a
+thread; the conversation is the PR's comments that are on no line.
+
+The panel's winbar lists only the keys that act on what the cursor is on: a
+pending comment (e edit, P post now, dd drop), your own comment (r reply,
+e edit, dd delete), someone else's (r reply, + react), a suggestion (gp
+preview, a apply), or nothing (R new thread). `?` lists every key in the panel
+and hides them again.
+
 Keys inside the panel:
 
+  Comment ~
         r       reply to the thread under the cursor (a new thread when
                 the panel is empty)
         R       start a new thread on the line the code window is on
-        x       resolve or unresolve the thread
-        a       apply the thread's suggestion to the buffer
-        o       open the comment on GitHub
-        <CR>    jump to the thread's line in the code window
-        ]r [r   next / previous message: each comment's header, across
-                thread boundaries
-        ]] [[   next / previous thread
-        za zo zc  open or close the folded block under the cursor
-        zR zM   open or close every folded block
-        <C-l>   reload comments from GitHub
-        +       react to the comment under the cursor
-        e       edit your comment under the cursor in a draft buffer
-        dd      delete your comment under the cursor, after a confirmation
+        e       edit your comment, or a pending one, in a draft buffer
+        dd      delete your comment, or drop a pending one, after a
+                confirmation
         P       post the pending comment under the cursor now, on its own,
                 after a confirmation (no review needed)
+        +       react to the comment under the cursor
+        y       copy the link of the comment under the cursor
+  Thread ~
+        x       resolve or unresolve the thread
+        o       open the comment under the cursor on GitHub
+        <CR>    jump to the thread's line in the code window
+  Suggestion ~
+        gp      preview the suggestion in the code, without changing the
+                file |review-mode-suggestions|
+        a       apply the suggestion to your file as a trial; a again
+                undoes it
+        A       apply every suggestion in the file, after a confirmation
+  Move ~
+        ]r [r   next / previous thread, as ]r moves between threads in the
+                code
+        ]m [m   next / previous comment, across thread boundaries
+        za zo zc  open or close the folded block under the cursor
+        zR zM   open or close every folded block
+  View ~
         c       switch between the threads and the PR conversation
                 |review-mode-conversation|
         s       open the pending review buffer |review-mode-pending|
+        <C-l>   reload comments from GitHub
+        ?       list every key, or hide the list
         q       close the panel
-        p       preview the suggestion in the code |review-mode-suggestions|
-        A       apply every suggestion in the file, after a confirmation
+
+<leader>rt, from the code, goes into the thread on the cursor line, opening
+the panel if it is closed. On a line with no thread, or from inside the
+panel, it opens or closes the panel.
 
 Resolved threads are hidden in the panel and in |:ReviewModeThread| unless a
 line has nothing else on it. Set comments.show_resolved = true to always show
@@ -273,7 +297,11 @@ a markdown draft buffer rather than a vim.ui.input prompt, so a reply can be
 more than one line and can be edited before it goes out. Nothing reaches
 GitHub until the draft is confirmed.
 
-        <C-s>   post, after a prompt showing what will be sent
+The draft's winbar shows the keys you need (C-s post, C-p save as pending,
+q cancel); `?` in normal mode shows the rest.
+
+        <C-s>   post, after a prompt showing what will be sent (saves, when
+                editing a pending comment)
         :w      same as <C-s>
         <C-r>   quote the lines selected in the code window, with their path
                 and line numbers
@@ -309,8 +337,10 @@ review buffer with every queued comment, and the review body is whatever is
 typed below the marker line.
 
         <CR>    jump to the draft's line
-        dd      drop the draft under the cursor, after a confirmation
+        e       edit the draft under the cursor
         P       post the draft under the cursor now as its own comment
+        dd      drop the draft under the cursor, after a confirmation
+        ?       show every key in the winbar, or the short list again
                 (elsewhere, an ordinary dd)
         <C-s>   submit as a COMMENT review
         <C-a>   submit as an APPROVE review
@@ -1070,7 +1100,7 @@ agent can read it. Comments load into the same normalized shape GitHub and
 GitLab comments do.
 
 :ReviewModeLocalComments opens a review-mode://local buffer with every local
-comment grouped by file: <CR> jumps, r replies, R resolves, e edits, dd
+comment grouped by file: <CR> jumps, r replies, x resolves, e edits, dd
 deletes.
 
 For agents, the whole loop works headless through |review-mode-api|:

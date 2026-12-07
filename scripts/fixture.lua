@@ -804,7 +804,31 @@ wait_for(function()
   return has_line(lines_by_filetype("review-thread"), "Needs review")
 end, "panel did not render the thread on the cursor line")
 local panel_lines, panel_win = lines_by_filetype("review-thread")
-assert(has_line(panel_lines, "r reply"), "panel key hint missing")
+assert(vim.wo[panel_win].winbar:find("r reply", 1, true), "panel keys missing: " .. vim.wo[panel_win].winbar)
+-- the winbar lists only what acts here: someone else's suggestion
+local bar = vim.wo[panel_win].winbar
+assert(bar:find("gp preview", 1, true) and bar:find("a apply", 1, true), "keys for a suggestion missing: " .. bar)
+assert(not bar:find("P post", 1, true) and not bar:find("dd delete", 1, true), "keys that cannot act here: " .. bar)
+-- a bar wider than the panel drops keys from the end, never ? more
+assert(vim.fn.strdisplaywidth(bar) < vim.api.nvim_win_get_width(panel_win), "keys overflow the panel: " .. bar)
+assert(bar:sub(1, 7) == "r reply" and bar:sub(-6) == "? more", "the bar lost its first or last key: " .. bar)
+-- ? lists every key in the panel, and again hides them
+vim.api.nvim_feedkeys("?", "mx", false)
+assert(has_line(lines_by_filetype("review-thread"), "]m [m comment"), "? did not list every key")
+vim.api.nvim_feedkeys("?", "mx", false)
+assert(not has_line(lines_by_filetype("review-thread"), "]m [m comment"), "? did not hide the key list")
+-- y copies the link of the comment under the cursor
+vim.fn.setreg('"', "")
+vim.api.nvim_win_set_cursor(panel_win, { 2, 0 })
+vim.api.nvim_feedkeys("y", "mx", false)
+assert(
+  vim.fn.getreg('"') == "https://github.com/owner/repo/pull/123#discussion_r1",
+  "y did not copy the comment link: " .. vim.fn.getreg('"')
+)
+-- on a line with a thread, <leader>rt goes into it; back to the code for the rest
+assert(vim.api.nvim_get_current_win() == panel_win, "toggle_panel did not focus the thread on the line")
+vim.cmd.wincmd("p")
+assert(vim.api.nvim_get_current_win() ~= panel_win, "wincmd p did not leave the panel")
 assert(has_line(panel_lines, "│+two improved"), "panel suggestion diff missing")
 
 local panel_ns = vim.api.nvim_get_namespaces().review_mode_panel
@@ -844,6 +868,10 @@ wait_for(function()
   return #api.diff_windows() == 0
 end, "diff_windows still reported a window after the diff closed")
 
+-- from the code on a thread's line the first press goes into the panel; the
+-- second, from inside it, closes it
+pr.toggle_panel()
+assert(pr.panel_is_open() and vim.api.nvim_get_current_win() == pr.panel_win(), "toggle did not go into the panel")
 pr.toggle_panel()
 assert(not pr.panel_is_open(), "panel did not close")
 assert(hook_events[#hook_events][1] == "panel_close", "on_panel_close did not fire")
