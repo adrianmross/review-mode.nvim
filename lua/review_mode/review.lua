@@ -218,9 +218,10 @@ local function post(event, body, drafts, commit_id, callback)
     save(vim.tbl_filter(function(draft)
       return not sent[draft.id]
     end, M.list()))
-    hooks.emit("review_submitted", { event = event, count = #drafts })
+    local url = util.html_url(result)
+    hooks.emit("review_submitted", { event = event, count = #drafts, url = url })
     github.load_comments_async({ force = true })
-    callback(true, nil)
+    callback(true, nil, url)
   end)
 end
 

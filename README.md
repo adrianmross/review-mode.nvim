@@ -552,7 +552,7 @@ prefer.
 | `on_highlights_changed` | `ReviewModeHighlightsChanged` | the colorscheme changed and the thread highlight groups were redefined |
 | `on_viewed_changed` | `ReviewModeViewedChanged` | viewed state changes |
 | `on_panel_open` / `on_panel_close` | `ReviewModePanelOpen` / `Close` | the thread panel opens or closes |
-| `on_comment_posted` | `ReviewModeCommentPosted` | you post a comment or reply |
+| `on_comment_posted` | `ReviewModeCommentPosted` | you post a comment or reply (its `url` included) |
 | `on_thread_resolved` | `ReviewModeThreadResolved` | you resolve or unresolve a thread |
 | `on_checkout_ready` | `ReviewModeCheckoutReady` | a PR worktree is ready to review |
 | `on_checkout_removed` | `ReviewModeCheckoutRemoved` | a review worktree is removed |
@@ -560,7 +560,7 @@ prefer.
 | `on_comment_edited` | `ReviewModeCommentEdited` | you edit one of your comments |
 | `on_comment_deleted` | `ReviewModeCommentDeleted` | you delete one of your comments |
 | `on_pending_changed` | `ReviewModePendingChanged` | a pending review comment is added, dropped, or submitted |
-| `on_review_submitted` | `ReviewModeReviewSubmitted` | a review is submitted (`{ event, count }`) |
+| `on_review_submitted` | `ReviewModeReviewSubmitted` | a review is submitted (`{ event, count, url }`) |
 | `on_suggestion_accepted` | `ReviewModeSuggestionAccepted` | a suggestion is applied as a trial (`{ id, path, line, thread_id, added, removed }`) |
 | `on_suggestion_reverted` | `ReviewModeSuggestionReverted` | a trial suggestion is reverted |
 | `on_ci_loaded` | `ReviewModeCiLoaded` | CI annotations for the PR head are fetched (or cleared) |

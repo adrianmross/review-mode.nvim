@@ -947,9 +947,10 @@ function M.post_conversation_comment(body, callback)
       return
     end
     M.load_conversation_async({ force = true })
-    hooks.emit("comment_posted", { repo = state.repo, pr = state.pr, conversation = true })
+    local url = util.html_url(result)
+    hooks.emit("comment_posted", { repo = state.repo, pr = state.pr, conversation = true, url = url })
     if callback then
-      callback(true, nil)
+      callback(true, nil, url)
     end
   end)
   return true

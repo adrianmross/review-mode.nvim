@@ -2516,10 +2516,11 @@ local function post_review_comment(path, start_line, end_line, body, commit_id, 
     end
 
     api.reload_comments()
-    hooks.emit("comment_posted", { kind = "comment", path = path, line = end_line })
-    vim.notify(string.format("Submitted PR comment on %s:%d", path, end_line))
+    local url = util.html_url(created)
+    hooks.emit("comment_posted", { kind = "comment", path = path, line = end_line, url = url })
+    util.announce_posted(string.format("Submitted PR comment on %s:%d", path, end_line), url)
     if callback then
-      callback(true, nil)
+      callback(true, nil, url)
     end
   end)
 end
@@ -2673,9 +2674,10 @@ function M.submit_reply(opts, callback)
       return
     end
     api.reload_comments()
-    hooks.emit("comment_posted", { kind = "reply", thread_id = opts.thread_id })
+    local url = util.html_url(created)
+    hooks.emit("comment_posted", { kind = "reply", thread_id = opts.thread_id, url = url })
     if callback then
-      callback(true, nil)
+      callback(true, nil, url)
     end
   end)
   return true

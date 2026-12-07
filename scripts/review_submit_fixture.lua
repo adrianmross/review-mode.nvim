@@ -213,6 +213,9 @@ assert(line_comment.path == "file.txt" and line_comment.line == 2 and line_comme
 assert(line_comment.body == "Needs a test\nsecond line" and line_comment.start_line == nil, "line draft body wrong")
 assert(range_comment.start_line == 4 and range_comment.line == 5 and range_comment.start_side == "RIGHT", "range wrong")
 assert(submitted[1].event == "REQUEST_CHANGES" and submitted[1].count == 2, "review_submitted payload wrong")
+local review_url = "https://github.com/owner/repo/pull/123#pullrequestreview-500"
+assert(submitted[1].url == review_url, "review_submitted did not carry the review link")
+assert(vim.fn.getreg('"') == review_url, "the submitted review's link was not copied")
 assert(#api.pending() == 0, "a successful submission kept the drafts")
 assert(vim.api.nvim_buf_get_name(0) ~= "review-mode://review", "review buffer stayed open after submitting")
 
