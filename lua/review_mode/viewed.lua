@@ -7,14 +7,125 @@
 local M = {}
 
 local core = require("review_mode.state")
+local db = require("review_mode.db")
 local util = require("review_mode.util")
 local hooks = require("review_mode.hooks")
 
 local state = core.state
 local gh_json_async = util.gh_json_async
 
+-- The store is a sqlite db. state_path is honored as before, but read as the
+-- base name: the db is <base>.db and a legacy <base>.json is imported once,
+-- then renamed .migrated. The old json file held every PR's marks in one
+-- read-modify-write; keyed rows make a write O(the PR), not O(everything).
+local function store_paths()
+  local base = state.config.viewed.state_path or vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-state")
+  base = base:gsub("%.db$", ""):gsub("%.json$", "")
+  return base .. ".db", base .. ".json"
+end
+
 function M.viewed_state_path()
-  return state.config.viewed.state_path or vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-state.json")
+  local db_path = store_paths()
+  return db_path
+end
+
+local SCHEMA = [=[
+CREATE TABLE IF NOT EXISTS marks (
+  review_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  value INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (review_key, kind, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hunk_marks (
+  review_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  hunk_key TEXT NOT NULL,
+  PRIMARY KEY (review_key, path, hunk_key)
+) WITHOUT ROWID;
+]=]
+
+-- path-keyed so a fixture changing state_path between sessions re-ensures
+local db_ready, db_broken = nil, false
+
+local function insert_marks(key, kind, tbl, into)
+  for path, value in pairs(tbl or {}) do
+    into[#into + 1] = string.format(
+      "INSERT OR REPLACE INTO marks VALUES (%s, %s, %s, %d);",
+      db.esc(key),
+      db.esc(kind),
+      db.esc(path),
+      value and 1 or 0
+    )
+  end
+end
+
+local function insert_hunks(key, hunks, into)
+  for path, keys in pairs(hunks or {}) do
+    for hunk_key in pairs(keys) do
+      into[#into + 1] = string.format(
+        "INSERT OR REPLACE INTO hunk_marks VALUES (%s, %s, %s);",
+        db.esc(key),
+        db.esc(path),
+        db.esc(hunk_key)
+      )
+    end
+  end
+end
+
+local function migrate_legacy(db_path, legacy_path)
+  -- read_json_file's corrupt-aside convention carries over to the json half
+  local legacy = util.read_json_file(legacy_path)
+  if not legacy then
+    return
+  end
+  local stmts = { "BEGIN;" }
+  for key, entry in pairs(legacy) do
+    if type(entry) == "table" then
+      insert_marks(key, "viewed", entry.viewed, stmts)
+      insert_marks(key, "queue", entry.sync_queue, stmts)
+      insert_hunks(key, entry.hunks, stmts)
+    end
+  end
+  stmts[#stmts + 1] = "COMMIT;"
+  if db.run(db_path, table.concat(stmts, "\n")) then
+    vim.uv.fs_rename(legacy_path, legacy_path .. ".migrated")
+  end
+end
+
+local function ensure_db()
+  local db_path, legacy_path = store_paths()
+  if db_ready == db_path then
+    return true
+  end
+  if db_broken then
+    return false
+  end
+  if not db.available() then
+    db_broken = true
+    vim.notify("Review Mode: sqlite3 not found; viewed state lasts only for this session", vim.log.levels.WARN)
+    return false
+  end
+
+  vim.fn.mkdir(vim.fs.dirname(db_path), "p")
+  local out, err = db.run(db_path, SCHEMA)
+  if not out and vim.uv.fs_stat(db_path) then
+    -- a file sqlite cannot open is kept aside once, like corrupt json was
+    local aside = db_path .. ".corrupt-" .. os.time()
+    if vim.uv.fs_rename(db_path, aside) then
+      vim.notify("Review Mode: could not open " .. db_path .. "; kept it as " .. aside, vim.log.levels.WARN)
+      out, err = db.run(db_path, SCHEMA)
+    end
+  end
+  if not out then
+    db_broken = true
+    vim.notify("Review Mode viewed state: " .. tostring(err), vim.log.levels.WARN)
+    return false
+  end
+
+  migrate_legacy(db_path, legacy_path)
+  db_ready = db_path
+  return true
 end
 
 function M.load_viewed_store()
@@ -22,7 +133,26 @@ function M.load_viewed_store()
     return state.viewed_store
   end
 
-  state.viewed_store = util.read_json_file(M.viewed_state_path()) or {}
+  local key = core.cache_key()
+  local entry = { viewed = {}, sync_queue = {}, hunks = {} }
+  if key and ensure_db() then
+    local db_path = store_paths()
+    local marks = db.query(db_path, "SELECT kind, path, value FROM marks WHERE review_key = " .. db.esc(key))
+    for _, row in ipairs(marks or {}) do
+      if row.kind == "viewed" then
+        entry.viewed[row.path] = true
+      else
+        entry.sync_queue[row.path] = row.value ~= 0
+      end
+    end
+    local hunks = db.query(db_path, "SELECT path, hunk_key FROM hunk_marks WHERE review_key = " .. db.esc(key))
+    for _, row in ipairs(hunks or {}) do
+      entry.hunks[row.path] = entry.hunks[row.path] or {}
+      entry.hunks[row.path][row.hunk_key] = true
+    end
+  end
+
+  state.viewed_store = key and { [key] = entry } or {}
   return state.viewed_store
 end
 
@@ -43,28 +173,33 @@ function M.persist_viewed_state()
   if not state.config.viewed.enabled then
     return
   end
-
-  local entry = M.viewed_state_entry()
-  if not entry then
+  local key = core.cache_key()
+  if not key or not ensure_db() then
     return
   end
 
-  entry.viewed = state.viewed
-  -- older releases kept a viewed order here that nothing read; drop it
-  entry.order = nil
-  entry.sync_queue = state.viewed_sync_queue
-  entry.hunks = state.hunk_viewed
-  -- One file holds every PR, and another Neovim may have written its own PRs
-  -- since this one read it: merge this PR's entry into what is on disk now,
-  -- rather than writing back a stale copy of everyone else's.
-  local path = M.viewed_state_path()
-  local ok, err = pcall(function()
-    local store = util.read_json_file(path) or {}
-    store[core.cache_key()] = entry
-    state.viewed_store = store
-    util.write_json_file(path, store)
-  end)
-  if not ok then
+  state.viewed_store = state.viewed_store or {}
+  state.viewed_store[key] = {
+    viewed = state.viewed,
+    sync_queue = state.viewed_sync_queue,
+    hunks = state.hunk_viewed,
+  }
+
+  -- delete + reinsert for this key in one transaction: other PRs' rows are
+  -- other rows, so another Neovim's marks can no longer be clobbered by a
+  -- stale whole-file write
+  local stmts = {
+    "BEGIN;",
+    "DELETE FROM marks WHERE review_key = " .. db.esc(key) .. ";",
+    "DELETE FROM hunk_marks WHERE review_key = " .. db.esc(key) .. ";",
+  }
+  insert_marks(key, "viewed", state.viewed, stmts)
+  insert_marks(key, "queue", state.viewed_sync_queue, stmts)
+  insert_hunks(key, state.hunk_viewed, stmts)
+  stmts[#stmts + 1] = "COMMIT;"
+
+  local out, err = db.run(store_paths(), table.concat(stmts, "\n"))
+  if not out then
     vim.notify("Review Mode viewed state: " .. tostring(err), vim.log.levels.WARN)
   end
 end

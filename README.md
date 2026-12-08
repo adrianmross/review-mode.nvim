@@ -41,6 +41,8 @@ events: `:help review-mode-events`, options: `:help review-mode-options`).
   project (see [GitLab](#gitlab))
 - a [Nerd Font](https://www.nerdfonts.com/) for the default comment sign; without one, set
   `comments.sign_text` to any character your font has
+- optional: `sqlite3` for persisted viewed marks (without it, marks last only
+  for the session)
 - optional: `lewis6991/gitsigns.nvim`
 - optional: `nvim-tree/nvim-tree.lua`
 - optional: `folke/snacks.nvim` or `nvim-telescope/telescope.nvim` for picker UI
@@ -1437,8 +1439,12 @@ External launchers can provide `GH_REVIEW_REPO`, `GH_REVIEW_PR`,
 `GL_REVIEW_MR`, `GL_REVIEW_REPO`, `GL_REVIEW_BASE` and `GL_REVIEW_HEAD` for
 GitLab.
 
-Viewed state is persisted in `stdpath("state")/review-mode-state.json` by
-default. Set `viewed.sync = true` or run `:ReviewModeViewedSyncToggle` to pull
+Viewed state is persisted in a sqlite database at
+`stdpath("state")/review-mode-state.db` by default (`viewed.state_path`
+overrides the base name). The `sqlite3` CLI must be on PATH; without it marks
+last only for the session. A `review-mode-state.json` from an older release
+is imported into the db on first read, then renamed `.migrated`. Set
+`viewed.sync = true` or run `:ReviewModeViewedSyncToggle` to pull
 GitHub's PR file viewed state at startup and push local viewed/unviewed toggles
 back to GitHub.
 

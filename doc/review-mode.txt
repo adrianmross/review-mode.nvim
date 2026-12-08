@@ -914,8 +914,12 @@ hooks.prepare_checkout override decides where that worktree comes from, and
 the checkout_ready and checkout_removed events report when one is ready or
 gone.
 
-Viewed state is persisted in stdpath("state")/review-mode-state.json by
-default. Set viewed.sync = true or run :ReviewModeViewedSyncToggle to pull
+Viewed state is persisted in a sqlite database at
+stdpath("state")/review-mode-state.db by default (viewed.state_path overrides
+the base name). The sqlite3 CLI must be on PATH; without it marks last only
+for the session. A review-mode-state.json from an older release is imported
+into the db on first read, then renamed .migrated. Set viewed.sync = true or
+run :ReviewModeViewedSyncToggle to pull
 GitHub's PR file viewed state at startup and push local viewed/unviewed
 toggles back to GitHub.
 

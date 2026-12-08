@@ -61,18 +61,34 @@ wait_for(function()
 end, "a corrupt viewed store was not kept aside")
 assert(read(aside[1]) == corrupt_text, "the corrupt viewed store was overwritten")
 
--- two Neovims, two PRs, one file: each write merges into what is on disk now
+-- two Neovims, two PRs, one db: keyed rows mean a write is one transaction,
+-- so a stale whole-file write can no longer erase another Neovim's marks
+local db_path = viewed_path:gsub("%.json$", ".db")
+local function db(sql)
+  local out = vim.fn.system({ "sqlite3", "-batch", "-json", db_path, sql })
+  assert(vim.v.shell_error == 0, "sqlite3 failed: " .. out)
+  return vim.json.decode(out)
+end
+
 api.set_viewed("file.txt", true)
-local disk = vim.json.decode(read(viewed_path))
-assert(disk["owner/repo#123"].viewed["file.txt"], "marking a file viewed was not written")
-disk["other/repo#7"] = { viewed = { ["theirs.txt"] = true }, order = { "theirs.txt" }, sync_queue = {} }
-vim.fn.writefile({ vim.json.encode(disk) }, viewed_path)
+local ours = db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'")
+assert(#ours == 1 and ours[1].path == "file.txt", "marking a file viewed was not written")
+local ins = vim.fn.system({
+  "sqlite3",
+  db_path,
+  "INSERT INTO marks VALUES ('other/repo#7', 'viewed', 'theirs.txt', 1);",
+})
+assert(vim.v.shell_error == 0, "the foreign mark did not insert: " .. ins)
 api.set_viewed("new.txt", true)
-disk = vim.json.decode(read(viewed_path))
-assert(disk["other/repo#7"], "a write from this Neovim erased another Neovim's PR")
-assert(disk["other/repo#7"].viewed["theirs.txt"], "the other PR's viewed files were lost")
-assert(disk["owner/repo#123"].viewed["new.txt"], "this PR's own write is missing")
-assert(#vim.fn.glob(viewed_path .. ".tmp*", false, true) == 0, "an atomic write left its temp file behind")
+assert(
+  #db("SELECT path FROM marks WHERE review_key = 'other/repo#7'") == 1,
+  "a write from this Neovim erased another Neovim's PR"
+)
+assert(
+  #db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'") == 2,
+  "this PR's own write is missing"
+)
+assert(#vim.fn.glob(db_path .. "-journal", false, true) == 0, "sqlite left its journal behind")
 
 -- Composer --------------------------------------------------------------------
 
