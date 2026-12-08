@@ -12,7 +12,10 @@ case "$args" in
       echo 'no open merge request available for "feature"' >&2
       exit 1
     fi
-    printf '%s\n' '{"iid":7,"project_id":42,"target_branch":"main","source_branch":"feature","sha":"headsha","web_url":"https://gitlab.com/group/project/-/merge_requests/7","references":{"full":"group/project!7"},"diff_refs":{"base_sha":"basesha","start_sha":"startsha","head_sha":"headsha"}}'
+    # a fixture can name the MR's file count to exercise the stale-base check
+    changes=""
+    [[ -n "${REVIEW_MODE_CHANGED_FILES:-}" ]] && changes=',"changes_count":"'"$REVIEW_MODE_CHANGED_FILES"'"'
+    printf '%s\n' '{"iid":7,"project_id":42,"target_branch":"main","source_branch":"feature","sha":"headsha","web_url":"https://gitlab.com/group/project/-/merge_requests/7","references":{"full":"group/project!7"},"diff_refs":{"base_sha":"basesha","start_sha":"startsha","head_sha":"headsha"}'"$changes"'}'
     ;;
   # two short pages, with checkbox-like "[x] [y]" bodies that a textual merge
   # of back-to-back arrays would corrupt

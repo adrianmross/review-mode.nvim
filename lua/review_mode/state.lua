@@ -206,6 +206,8 @@ local state = {
   pr = nil,
   base = nil,
   head = nil,
+  -- the file count the forge reports for the PR, for the stale-base check
+  forge_file_count = nil,
   root = nil,
   files = {},
   -- per renamed (or copied) path, the path it had at the base

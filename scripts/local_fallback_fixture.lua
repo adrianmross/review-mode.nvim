@@ -46,6 +46,16 @@ wait_for(function()
   return api.is_active() and api.session() and api.session().provider == "local"
 end, "a branch with no PR did not fall back to a local review")
 assert(notified('no PR for "feature"', vim.log.levels.INFO), "the fallback did not say why it went local")
+assert(notified("ReviewModeLocal @{u}"), "the fallback notice did not hint at reviewing the upstream")
+wait_for(function()
+  return notified("against ")
+end, "the local review never said what it reviews against")
+for _, note in ipairs(notes) do
+  local base = note.msg:match("against (%S+) %(")
+  if base then
+    assert(#base == 10 and base:match("^%x+$"), "the merge-base sha was not abbreviated: " .. base)
+  end
+end
 assert(not notified("no pull requests found", vim.log.levels.ERROR), "the no-PR answer was reported as an error")
 assert(pr.statusline():find(" local ", 1, true), "a local review's statusline reads like a PR: " .. pr.statusline())
 assert(not pr.statusline():find("#", 1, true), "a local review's statusline still uses repo#ref: " .. pr.statusline())
