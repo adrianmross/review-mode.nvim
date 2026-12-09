@@ -139,8 +139,11 @@ the missing PR instead.
 
 With mode.workspace = "tab" the review keeps its own tabpage: entering focuses
 it, leaving returns to the previous tabpage, and the layout survives in
-between. Ending the session closes it. The default "inplace" leaves your
-windows alone.
+between. File jumps (]f, threads, opens) land in the tab's file window, so a
+jump from the tree or the panel never replaces what is under the cursor and a
+window you opened yourself keeps its buffer. Closing the tab — or its last
+file window, tree and panel aside — ends the session, the same as
+|:ReviewModeStop|. The default "inplace" leaves your windows alone.
 
                                                       *review-mode-statusline*
 vim.g.review_mode is "mode", "session", or nil.
@@ -375,8 +378,9 @@ no GitHub review to submit to, so submitting is refused there without a
 prompt.
 
 Replies are never batched: the reviews endpoint only accepts new comments, so
-|:ReviewModeReply| still posts immediately. A pending review started in the
-GitHub web UI is not merged with these drafts.
+|:ReviewModeReply| still posts immediately. A pending review already open on
+GitHub (web UI, another client) is joined, not duplicated: submitting attaches
+these drafts to it as review threads and submits that review.
 
 ==============================================================================
 COMMANDS                                                *review-mode-commands*
