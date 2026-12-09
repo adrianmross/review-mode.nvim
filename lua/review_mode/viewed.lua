@@ -29,7 +29,11 @@ function M.viewed_state_path()
   return db_path
 end
 
-local SCHEMA = [=[
+-- Schema history. v1: marks + hunk_marks. A schema change is a new entry
+-- here; user_version in the db header records where each store is, so old
+-- stores upgrade in place instead of drifting into a wrong shape.
+local MIGRATIONS = {
+  [1] = [=[
 CREATE TABLE IF NOT EXISTS marks (
   review_key TEXT NOT NULL,
   kind TEXT NOT NULL,
@@ -43,7 +47,8 @@ CREATE TABLE IF NOT EXISTS hunk_marks (
   hunk_key TEXT NOT NULL,
   PRIMARY KEY (review_key, path, hunk_key)
 ) WITHOUT ROWID;
-]=]
+]=],
+}
 
 -- path-keyed so a fixture changing state_path between sessions re-ensures
 local db_ready, db_broken = nil, false
@@ -108,18 +113,28 @@ local function ensure_db()
   end
 
   vim.fn.mkdir(vim.fs.dirname(db_path), "p")
-  local out, err = db.run(db_path, SCHEMA)
+  -- WAL so nvim, another nvim, and outside tools (a daemon refreshing marks)
+  -- can share the db: readers never wait on writers and vice versa, and
+  -- busy_timeout queues the writers. The mode persists in the db header.
+  local out, err = db.run(db_path, "PRAGMA journal_mode = WAL;")
   if not out and vim.uv.fs_stat(db_path) then
     -- a file sqlite cannot open is kept aside once, like corrupt json was
     local aside = db_path .. ".corrupt-" .. os.time()
     if vim.uv.fs_rename(db_path, aside) then
       vim.notify("Review Mode: could not open " .. db_path .. "; kept it as " .. aside, vim.log.levels.WARN)
-      out, err = db.run(db_path, SCHEMA)
+      out, err = db.run(db_path, "PRAGMA journal_mode = WAL;")
     end
   end
   if not out then
     db_broken = true
     vim.notify("Review Mode viewed state: " .. tostring(err), vim.log.levels.WARN)
+    return false
+  end
+
+  local migrated, merr = db.migrate(db_path, MIGRATIONS)
+  if not migrated then
+    db_broken = true
+    vim.notify("Review Mode viewed state: " .. tostring(merr), vim.log.levels.WARN)
     return false
   end
 

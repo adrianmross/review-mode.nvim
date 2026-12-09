@@ -33,6 +33,7 @@ vim.fn.writefile({ corrupt_text }, viewed_path)
 local pr = require("review_mode")
 local api = require("review_mode.api")
 local panel = require("review_mode.panel")
+local state = require("review_mode.state").state
 pr.setup({
   gitsigns = { enabled = false },
   nvim_tree = { enabled = false },
@@ -64,8 +65,8 @@ assert(read(aside[1]) == corrupt_text, "the corrupt viewed store was overwritten
 -- two Neovims, two PRs, one db: keyed rows mean a write is one transaction,
 -- so a stale whole-file write can no longer erase another Neovim's marks
 local db_path = viewed_path:gsub("%.json$", ".db")
-local function db(sql)
-  local out = vim.fn.system({ "sqlite3", "-batch", "-json", db_path, sql })
+local function db(sql, path)
+  local out = vim.fn.system({ "sqlite3", "-batch", "-json", path or db_path, sql })
   assert(vim.v.shell_error == 0, "sqlite3 failed: " .. out)
   return vim.json.decode(out)
 end
@@ -89,6 +90,26 @@ assert(
   "this PR's own write is missing"
 )
 assert(#vim.fn.glob(db_path .. "-journal", false, true) == 0, "sqlite left its journal behind")
+
+-- the db announces its schema version and journal mode to outside processes
+local pragma = vim.fn.system({ "sqlite3", db_path, "PRAGMA user_version;" })
+assert(tonumber(vim.trim(pragma)) == 1, "the schema version was not recorded: " .. pragma)
+pragma = vim.fn.system({ "sqlite3", db_path, "PRAGMA journal_mode;" })
+assert(vim.trim(pragma) == "wal", "the db is not in wal mode: " .. pragma)
+
+-- a db that is not a db is kept aside once, the way corrupt json was
+local other_path = vim.fn.tempname()
+vim.fn.writefile({ "not a database" }, other_path .. ".db")
+pr.config().viewed.state_path = other_path
+state.viewed_store = nil
+api.set_viewed("file.txt", true)
+wait_for(function()
+  return #vim.fn.glob(other_path .. ".db.corrupt-*", false, true) == 1
+end, "a corrupt db was not kept aside")
+assert(
+  #db("SELECT path FROM marks WHERE kind = 'viewed'", other_path .. ".db") == 2,
+  "marks were not written to the recreated db"
+)
 
 -- Composer --------------------------------------------------------------------
 
