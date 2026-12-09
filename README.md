@@ -381,7 +381,7 @@ the next redraw puts the marker back above it.
 Each submit is confirmed first, showing the event and how many comments go with
 it. `:ReviewModeSubmit [comment|approve|request_changes]` does the same without
 the buffer. Queued comments show as pending threads in the panel and the float,
-persist in `stdpath("state")/review-mode-reviews/` across Neovim restarts, and
+persist in `stdpath("state")/review-mode-state.db` across Neovim restarts, and
 are cleared only once GitHub accepts the review — a failed submission keeps
 them. GitHub needs a review body for `request_changes`, and for a `comment`
 review with no queued comments; approving needs neither.
@@ -1164,24 +1164,27 @@ their wording; the test suite pins those strings so a CLI change fails loudly.
 
 ### Comments on disk
 
-A local review has no forge to keep comments on, so it keeps them in a file:
+A local review has no forge to keep comments on, so it keeps them in a sqlite
+database:
 
 ```text
-<git-common-dir>/review-mode/<branch>.json
+<git-common-dir>/review-mode/store.db    (one row per branch)
 ```
 
 `<git-common-dir>` is what `git rev-parse --git-common-dir` answers: the main
 `.git`, for a linked worktree too, so `git worktree remove` (or `wt remove`)
-never deletes a worktree's review comments. The filename is the branch the head
-resolves to — `HEAD` included, so `:ReviewModeLocal main HEAD` keys by your
-branch rather than one "HEAD" file every branch shares; another ref by its own
-name, a detached commit as `detached-<sha>` — percent-encoded, so `feat/x` and
-`feat_x` never share a file. Older releases kept the file under `--git-dir`
-with `_` for `/`; it is copied to the new place the first time the review
-starts. Nothing is ever tracked by git. A file that no longer parses is set
-aside as `<file>.corrupt-<time>` (and you are told) rather than written over.
+never deletes a worktree's review comments. Rows are keyed by the branch the
+head resolves to — `HEAD` included, so `:ReviewModeLocal main HEAD` keys by
+your branch rather than one row every branch shares; another ref by its own
+name, a detached commit as `detached-<sha>` — so `feat/x` and `feat_x` never
+share a row. Older releases kept the comments as json under `--git-common-dir`
+(and before that `--git-dir`, deleted with a linked worktree); the file is
+imported into the db the first time the review starts, then renamed
+`.migrated`. Nothing is ever tracked by git. A db that no longer opens is set
+aside as `<db>.corrupt-<time>` (and you are told) rather than written over.
 
-The file is indented, with a stable key order, because it is meant to be read:
+Each row's document is indented, with a stable key order, because it is meant
+to be read (`sqlite3 -json store.db 'SELECT data FROM payloads;'`):
 
 ```json
 {
@@ -1245,7 +1248,7 @@ nvim --headless -u NONE -c 'lua require("review_mode").setup()' \
 | `api.resolve(thread_id, resolved, cb)` | resolves or unresolves one |
 | `api.edit_comment({ comment_id, body }, cb)` | replaces a body |
 | `api.delete_comment(comment_id, cb)` | removes a comment, and its thread when it was the last one |
-| `api.local_store()` | the JSON file's path, for reading or writing it directly |
+| `api.local_store()` | the comments' location, `"<sqlite db>::<branch key>"`, for reading or writing it directly |
 
 Ids are the `t<n>` and `c<n>` the store shows. `author` defaults to the repo's
 `git config user.name`, and falls back to `"agent"` when git has no name set —
@@ -1441,9 +1444,10 @@ GitLab.
 
 Viewed state is persisted in a sqlite database at
 `stdpath("state")/review-mode-state.db` by default (`viewed.state_path`
-overrides the base name). The `sqlite3` CLI must be on PATH; without it marks
-last only for the session. A `review-mode-state.json` from an older release
-is imported into the db on first read, then renamed `.migrated`. Set
+overrides the base name); pending-review drafts live in the same db. The
+`sqlite3` CLI must be on PATH; without it marks and drafts last only for the
+session. A `review-mode-state.json` from an older release is imported into the
+db on first read, then renamed `.migrated`. Set
 `viewed.sync = true` or run `:ReviewModeViewedSyncToggle` to pull
 GitHub's PR file viewed state at startup and push local viewed/unviewed toggles
 back to GitHub.

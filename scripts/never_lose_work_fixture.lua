@@ -66,14 +66,19 @@ assert(read(aside[1]) == corrupt_text, "the corrupt viewed store was overwritten
 -- so a stale whole-file write can no longer erase another Neovim's marks
 local db_path = viewed_path:gsub("%.json$", ".db")
 local function db(sql, path)
-  local out = vim.fn.system({ "sqlite3", "-batch", "-json", path or db_path, sql })
+  -- .timeout like the plugin's own calls: a reader may land mid-write
+  local out = vim.fn.system({ "sqlite3", "-batch", "-cmd", ".timeout 5000", "-json", path or db_path, sql })
   assert(vim.v.shell_error == 0, "sqlite3 failed: " .. out)
-  return vim.json.decode(out)
+  -- -json prints nothing for an empty result set
+  return vim.trim(out) == "" and {} or vim.json.decode(out)
 end
 
 api.set_viewed("file.txt", true)
-local ours = db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'")
-assert(#ours == 1 and ours[1].path == "file.txt", "marking a file viewed was not written")
+-- marks persist through the db's async queue; poll until the write lands
+wait_for(function()
+  local ours = db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'")
+  return #ours == 1 and ours[1].path == "file.txt"
+end, "marking a file viewed was not written")
 local ins = vim.fn.system({
   "sqlite3",
   db_path,
@@ -81,19 +86,18 @@ local ins = vim.fn.system({
 })
 assert(vim.v.shell_error == 0, "the foreign mark did not insert: " .. ins)
 api.set_viewed("new.txt", true)
+wait_for(function()
+  return #db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'") == 2
+end, "this PR's own write is missing")
 assert(
   #db("SELECT path FROM marks WHERE review_key = 'other/repo#7'") == 1,
   "a write from this Neovim erased another Neovim's PR"
-)
-assert(
-  #db("SELECT path FROM marks WHERE review_key = 'owner/repo#123' AND kind = 'viewed'") == 2,
-  "this PR's own write is missing"
 )
 assert(#vim.fn.glob(db_path .. "-journal", false, true) == 0, "sqlite left its journal behind")
 
 -- the db announces its schema version and journal mode to outside processes
 local pragma = vim.fn.system({ "sqlite3", db_path, "PRAGMA user_version;" })
-assert(tonumber(vim.trim(pragma)) == 1, "the schema version was not recorded: " .. pragma)
+assert(tonumber(vim.trim(pragma)) == 2, "the schema version was not recorded: " .. pragma)
 pragma = vim.fn.system({ "sqlite3", db_path, "PRAGMA journal_mode;" })
 assert(vim.trim(pragma) == "wal", "the db is not in wal mode: " .. pragma)
 
@@ -106,10 +110,9 @@ api.set_viewed("file.txt", true)
 wait_for(function()
   return #vim.fn.glob(other_path .. ".db.corrupt-*", false, true) == 1
 end, "a corrupt db was not kept aside")
-assert(
-  #db("SELECT path FROM marks WHERE kind = 'viewed'", other_path .. ".db") == 2,
-  "marks were not written to the recreated db"
-)
+wait_for(function()
+  return #db("SELECT path FROM marks WHERE kind = 'viewed'", other_path .. ".db") == 2
+end, "marks were not written to the recreated db: " .. vim.inspect(notifications))
 
 -- Composer --------------------------------------------------------------------
 

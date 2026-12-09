@@ -11,6 +11,7 @@
 local M = {}
 
 local core = require("review_mode.state")
+local db = require("review_mode.db")
 local util = require("review_mode.util")
 local hooks = require("review_mode.hooks")
 local github = require("review_mode.github")
@@ -22,35 +23,58 @@ local state = core.state
 
 M.review_events = { COMMENT = true, APPROVE = true, REQUEST_CHANGES = true }
 
-local function store_path()
+local function store_key()
   local owner, name = core.repo_parts()
   if not owner or not state.pr then
     return nil
   end
-  local key = string.format("%s_%s_%s", owner, name, state.pr):gsub("[^%w_.-]", "_")
-  return vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-reviews", key .. ".json")
+  return string.format("%s_%s_%s", owner, name, state.pr):gsub("[^%w_.-]", "_")
 end
 
-M.store_path = store_path
+-- the json file the drafts used to live in, kept around for the one-time import
+local function legacy_store_path()
+  local key = store_key()
+  return key and vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-reviews", key .. ".json")
+end
 
---- Pending drafts for the current PR, oldest first.
--- ponytail: re-reads the file on every call (signs, panel renders); cache in
--- memory keyed by path if that ever shows up in a profile.
+--- Pending drafts for the current PR, oldest first. Loaded once per session;
+--- save() writes through to the db, so a render loop can list() freely.
 function M.list()
-  local path = store_path()
-  local data = path and util.read_json_file(path)
-  return data and data.drafts or {}
+  if state.review_drafts then
+    return state.review_drafts
+  end
+  state.review_drafts = {}
+  local key = store_key()
+  if not key or not db.ensure_store() then
+    return state.review_drafts
+  end
+  local db_path = db.store_paths()
+  local data = db.payload_get(db_path, key, "drafts")
+  if data then
+    local ok, decoded = pcall(vim.json.decode, data)
+    state.review_drafts = (ok and type(decoded) == "table" and decoded.drafts) or {}
+    return state.review_drafts
+  end
+  -- first read after the db took over: adopt the json drafts file, then drop it
+  local legacy_path = legacy_store_path()
+  local legacy = legacy_path and util.read_json_file(legacy_path)
+  if legacy and legacy.drafts then
+    state.review_drafts = legacy.drafts
+    if db.payload_put(db_path, key, "drafts", vim.json.encode(legacy)) then
+      vim.uv.fs_rename(legacy_path, legacy_path .. ".migrated")
+    end
+  end
+  return state.review_drafts
 end
 
 local function save(drafts)
-  local path = store_path()
-  if not path then
+  local key = store_key()
+  if not key then
     return false
   end
-  if #drafts == 0 then
-    vim.uv.fs_unlink(path)
-  else
-    util.write_json_file(path, { drafts = drafts })
+  state.review_drafts = drafts
+  if db.ensure_store() then
+    db.payload_put(db.store_paths(), key, "drafts", #drafts > 0 and vim.json.encode({ drafts = drafts }) or nil)
   end
   hooks.emit("pending_changed", { count = #drafts })
   return true
@@ -59,7 +83,7 @@ end
 --- False where a draft could not be queued (GitLab, a local review), so a UI
 --- need not offer it only to refuse.
 function M.can_queue()
-  return state.provider == "github" and store_path() ~= nil
+  return state.provider == "github" and store_key() ~= nil
 end
 
 --- Queue a comment for the next review. Returns the draft, or nil and an error.
@@ -74,7 +98,7 @@ function M.add(opts)
   if not opts.path or body == "" or not first then
     return nil, "path, line and body are required"
   end
-  if not store_path() then
+  if not store_key() then
     return nil, "no review session"
   end
 
@@ -216,7 +240,7 @@ local function overlaps(first, last, other_first, other_last)
 end
 
 -- A comment of yours covering any line of first..last: a posted one GitHub says
--- you wrote, or one of `drafts` (passed in so the file is read once per check).
+-- you wrote, or one of `drafts` (passed in so list() is hit once per check).
 local function commented_on(path, first, last, drafts)
   for _, comment in ipairs(state.comments[path] or {}) do
     local line = tonumber(comment.line)

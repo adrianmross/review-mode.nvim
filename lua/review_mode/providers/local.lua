@@ -6,12 +6,13 @@
 -- the panel, diagnostics, quickfix and review_mode.api work unchanged.
 --
 -- The store lives under `git rev-parse --git-common-dir` (the main `.git`, for
--- a linked worktree too), so removing a worktree never takes its comments with
--- it, and git never tracks any of it. The filename is the branch the head
--- resolves to (percent-encoded), so switching branches switches comments.
+-- a linked worktree too) as a sqlite db, so removing a worktree never takes
+-- its comments with it, and git never tracks any of it. Rows are keyed by the
+-- branch the head resolves to, so switching branches switches comments.
 local M = {}
 
 local core = require("review_mode.state")
+local db = require("review_mode.db")
 local util = require("review_mode.util")
 local hooks = require("review_mode.hooks")
 
@@ -73,24 +74,63 @@ local function git_path(root, flag)
   return vim.fs.normalize(dir)
 end
 
---- Where a local review keeps its comments:
---- <git-common-dir>/review-mode/<percent-encoded key>.json.
-function M.store_for(root, key)
+--- Where a local review keeps its comments: a row in the store.db under
+--- <git-common-dir>/review-mode/, keyed by branch. The db is the main .git's,
+--- so comments survive a linked worktree being removed, and die with the repo.
+local function store_db(root)
   local dir = git_path(root, "--git-common-dir")
-  return dir and vim.fs.joinpath(dir, "review-mode", encode_key(key) .. ".json")
+  return dir and vim.fs.joinpath(dir, "review-mode", "store.db")
 end
 
--- Older releases kept the store under --git-dir (deleted with a linked worktree)
--- with "_" for every odd character. Copy it over once, so nothing is lost.
+--- The store's identity: "<db path>::<row key>". A string, not a table, so
+--- callers comparing two stores need no helpers.
+function M.store_for(root, key)
+  local path = store_db(root)
+  return path and path .. "::" .. key
+end
+
+-- the separator is the LAST "::": git refnames can't hold ":", so only the
+-- path side ever could
+local function split_store(store)
+  return store:match("^(.+)::(.*)$")
+end
+
+local LOCAL_MIGRATIONS = { [1] = require("review_mode.db").PAYLOAD_SCHEMA }
+
+-- Older releases kept the store as json — under --git-common-dir (the last
+-- release) and before that --git-dir (deleted with a linked worktree, "_"
+-- for odd characters). Adopt whichever exists into the db, once.
 local function migrate(root, old_key, store)
-  local dir = git_path(root, "--git-dir")
-  local old = dir and vim.fs.joinpath(dir, "review-mode", legacy_key(old_key) .. ".json")
-  if not old or old == store or vim.uv.fs_stat(store) or not vim.uv.fs_stat(old) then
+  local db_path, row_key = split_store(store)
+  if not db_path then
     return
   end
-  vim.fn.mkdir(vim.fs.dirname(store), "p")
-  if vim.uv.fs_copyfile(old, store) then
-    vim.notify("Review Mode: local comments moved to " .. store)
+  local common = git_path(root, "--git-common-dir")
+  local dir = git_path(root, "--git-dir")
+  local candidates = {
+    common and vim.fs.joinpath(common, "review-mode", encode_key(row_key) .. ".json"),
+    dir and vim.fs.joinpath(dir, "review-mode", legacy_key(old_key) .. ".json"),
+  }
+  local source
+  for _, candidate in ipairs(candidates) do
+    if candidate and vim.uv.fs_stat(candidate) then
+      source = candidate
+      break
+    end
+  end
+  if not source then
+    return
+  end
+  local doc = util.read_json_file(source)
+  if not doc then
+    return
+  end
+  if not db.ensure(db_path, LOCAL_MIGRATIONS) or db.payload_get(db_path, row_key, "local") then
+    return
+  end
+  if db.payload_put(db_path, row_key, "local", vim.json.encode(doc)) then
+    vim.uv.fs_rename(source, source .. ".migrated")
+    vim.notify("Review Mode: local comments moved to " .. db_path)
   end
 end
 
@@ -194,8 +234,22 @@ local function encode(value, indent)
   return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
 end
 
+local function open_store()
+  local db_path, row_key = split_store(state.local_store or "")
+  if not db_path or not db.ensure(db_path, LOCAL_MIGRATIONS) then
+    return nil
+  end
+  return db_path, row_key
+end
+
 local function read_doc()
-  local doc = state.local_store and util.read_json_file(state.local_store) or nil
+  local db_path, row_key = open_store()
+  local doc
+  local data = db_path and db.payload_get(db_path, row_key, "local")
+  if data then
+    local ok, decoded = pcall(vim.json.decode, data)
+    doc = ok and decoded or nil
+  end
   if type(doc) ~= "table" then
     doc = {}
   end
@@ -206,11 +260,11 @@ local function read_doc()
 end
 
 local function write_doc(doc)
-  local path = state.local_store
-  if not path then
-    return false, "no local review store: start a local review first"
+  local db_path, row_key = open_store()
+  if not db_path then
+    return false, "no local review store: sqlite3 missing, or start a local review first"
   end
-  local ok, err = pcall(util.write_file, path, vim.split(encode(doc, ""), "\n", { plain = true }))
+  local ok, err = db.payload_put(db_path, row_key, "local", encode(doc, ""))
   if not ok then
     return false, tostring(err)
   end

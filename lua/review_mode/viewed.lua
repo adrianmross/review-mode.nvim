@@ -14,44 +14,14 @@ local hooks = require("review_mode.hooks")
 local state = core.state
 local gh_json_async = util.gh_json_async
 
--- The store is a sqlite db. state_path is honored as before, but read as the
--- base name: the db is <base>.db and a legacy <base>.json is imported once,
--- then renamed .migrated. The old json file held every PR's marks in one
--- read-modify-write; keyed rows make a write O(the PR), not O(everything).
-local function store_paths()
-  local base = state.config.viewed.state_path or vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-state")
-  base = base:gsub("%.db$", ""):gsub("%.json$", "")
-  return base .. ".db", base .. ".json"
-end
-
 function M.viewed_state_path()
-  local db_path = store_paths()
+  local db_path = db.store_paths()
   return db_path
 end
 
--- Schema history. v1: marks + hunk_marks. A schema change is a new entry
--- here; user_version in the db header records where each store is, so old
--- stores upgrade in place instead of drifting into a wrong shape.
-local MIGRATIONS = {
-  [1] = [=[
-CREATE TABLE IF NOT EXISTS marks (
-  review_key TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  path TEXT NOT NULL,
-  value INTEGER NOT NULL DEFAULT 1,
-  PRIMARY KEY (review_key, kind, path)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS hunk_marks (
-  review_key TEXT NOT NULL,
-  path TEXT NOT NULL,
-  hunk_key TEXT NOT NULL,
-  PRIMARY KEY (review_key, path, hunk_key)
-) WITHOUT ROWID;
-]=],
-}
-
--- path-keyed so a fixture changing state_path between sessions re-ensures
-local db_ready, db_broken = nil, false
+-- The legacy json import is this store's own business: db.ensure handles the
+-- db, this runs the one-time copy in. Path-keyed like the db's own ready set.
+local legacy_migrated = nil
 
 local function insert_marks(key, kind, tbl, into)
   for path, value in pairs(tbl or {}) do
@@ -99,48 +69,16 @@ local function migrate_legacy(db_path, legacy_path)
 end
 
 local function ensure_db()
-  local db_path, legacy_path = store_paths()
-  if db_ready == db_path then
-    return true
-  end
-  if db_broken then
+  local ok, recreated = db.ensure_store()
+  if not ok then
     return false
   end
-  if not db.available() then
-    db_broken = true
-    vim.notify("Review Mode: sqlite3 not found; viewed state lasts only for this session", vim.log.levels.WARN)
-    return false
+  local db_path, legacy_path = db.store_paths()
+  if legacy_migrated ~= db_path then
+    migrate_legacy(db_path, legacy_path)
+    legacy_migrated = db_path
   end
-
-  vim.fn.mkdir(vim.fs.dirname(db_path), "p")
-  -- WAL so nvim, another nvim, and outside tools (a daemon refreshing marks)
-  -- can share the db: readers never wait on writers and vice versa, and
-  -- busy_timeout queues the writers. The mode persists in the db header.
-  local out, err = db.run(db_path, "PRAGMA journal_mode = WAL;")
-  if not out and vim.uv.fs_stat(db_path) then
-    -- a file sqlite cannot open is kept aside once, like corrupt json was
-    local aside = db_path .. ".corrupt-" .. os.time()
-    if vim.uv.fs_rename(db_path, aside) then
-      vim.notify("Review Mode: could not open " .. db_path .. "; kept it as " .. aside, vim.log.levels.WARN)
-      out, err = db.run(db_path, "PRAGMA journal_mode = WAL;")
-    end
-  end
-  if not out then
-    db_broken = true
-    vim.notify("Review Mode viewed state: " .. tostring(err), vim.log.levels.WARN)
-    return false
-  end
-
-  local migrated, merr = db.migrate(db_path, MIGRATIONS)
-  if not migrated then
-    db_broken = true
-    vim.notify("Review Mode viewed state: " .. tostring(merr), vim.log.levels.WARN)
-    return false
-  end
-
-  migrate_legacy(db_path, legacy_path)
-  db_ready = db_path
-  return true
+  return true, recreated
 end
 
 function M.load_viewed_store()
@@ -151,7 +89,7 @@ function M.load_viewed_store()
   local key = core.cache_key()
   local entry = { viewed = {}, sync_queue = {}, hunks = {} }
   if key and ensure_db() then
-    local db_path = store_paths()
+    local db_path = db.store_paths()
     local marks = db.query(db_path, "SELECT kind, path, value FROM marks WHERE review_key = " .. db.esc(key))
     for _, row in ipairs(marks or {}) do
       if row.kind == "viewed" then
@@ -184,6 +122,72 @@ function M.viewed_state_entry()
   return store[key]
 end
 
+local function cache_entry(key)
+  state.viewed_store = state.viewed_store or {}
+  state.viewed_store[key] = {
+    viewed = state.viewed,
+    sync_queue = state.viewed_sync_queue,
+    hunks = state.hunk_viewed,
+  }
+end
+
+-- Marks go through the db's ordered async queue, so a write never blocks the
+-- loop on a spawn and writes land in the order they were issued.
+local function persist(stmts)
+  table.insert(stmts, 1, "BEGIN;")
+  stmts[#stmts + 1] = "COMMIT;"
+  db.enqueue(db.store_paths(), table.concat(stmts, "\n"))
+end
+
+--- One path's marks: a single-path tx where everything about the path — its
+--- viewed row, its queue row, its hunk keys — is rewritten together.
+function M.persist_viewed_path(path)
+  if not state.config.viewed.enabled then
+    return
+  end
+  local key = core.cache_key()
+  if not key then
+    return
+  end
+  local ok, recreated = ensure_db()
+  if not ok then
+    return
+  end
+  cache_entry(key)
+  if recreated then
+    -- the db was rebuilt or set aside: seed it with the whole session's marks
+    -- first, or everything but this path's write would stay only in memory
+    M.persist_viewed_state()
+    return
+  end
+
+  local k, p = db.esc(key), db.esc(path)
+  local stmts = {}
+  if state.viewed[path] then
+    stmts[#stmts + 1] = string.format("INSERT OR REPLACE INTO marks VALUES (%s, 'viewed', %s, 1);", k, p)
+  else
+    stmts[#stmts + 1] =
+      string.format("DELETE FROM marks WHERE review_key = %s AND kind = 'viewed' AND path = %s;", k, p)
+  end
+  if state.viewed_sync_queue[path] ~= nil then
+    stmts[#stmts + 1] = string.format(
+      "INSERT OR REPLACE INTO marks VALUES (%s, 'queue', %s, %d);",
+      k,
+      p,
+      state.viewed_sync_queue[path] and 1 or 0
+    )
+  else
+    stmts[#stmts + 1] = string.format("DELETE FROM marks WHERE review_key = %s AND kind = 'queue' AND path = %s;", k, p)
+  end
+  stmts[#stmts + 1] = string.format("DELETE FROM hunk_marks WHERE review_key = %s AND path = %s;", k, p)
+  for hunk_key in pairs(state.hunk_viewed[path] or {}) do
+    stmts[#stmts + 1] = string.format("INSERT OR REPLACE INTO hunk_marks VALUES (%s, %s, %s);", k, p, db.esc(hunk_key))
+  end
+  persist(stmts)
+end
+
+--- The whole entry: for bulk changes (mark-all, a moved head clearing marks)
+--- where rewriting every row is cheaper than per-path transactions.
 function M.persist_viewed_state()
   if not state.config.viewed.enabled then
     return
@@ -192,31 +196,16 @@ function M.persist_viewed_state()
   if not key or not ensure_db() then
     return
   end
+  cache_entry(key)
 
-  state.viewed_store = state.viewed_store or {}
-  state.viewed_store[key] = {
-    viewed = state.viewed,
-    sync_queue = state.viewed_sync_queue,
-    hunks = state.hunk_viewed,
-  }
-
-  -- delete + reinsert for this key in one transaction: other PRs' rows are
-  -- other rows, so another Neovim's marks can no longer be clobbered by a
-  -- stale whole-file write
   local stmts = {
-    "BEGIN;",
     "DELETE FROM marks WHERE review_key = " .. db.esc(key) .. ";",
     "DELETE FROM hunk_marks WHERE review_key = " .. db.esc(key) .. ";",
   }
   insert_marks(key, "viewed", state.viewed, stmts)
   insert_marks(key, "queue", state.viewed_sync_queue, stmts)
   insert_hunks(key, state.hunk_viewed, stmts)
-  stmts[#stmts + 1] = "COMMIT;"
-
-  local out, err = db.run(store_paths(), table.concat(stmts, "\n"))
-  if not out then
-    vim.notify("Review Mode viewed state: " .. tostring(err), vim.log.levels.WARN)
-  end
+  persist(stmts)
 end
 
 function M.load_viewed_state()
@@ -288,7 +277,7 @@ function M.set_hunk_viewed(path, key, viewed)
   if vim.tbl_isempty(state.hunk_viewed[path]) then
     state.hunk_viewed[path] = nil
   end
-  M.persist_viewed_state()
+  M.persist_viewed_path(path)
   hooks.emit("viewed_changed", { path = path, source = "hunk" })
 end
 
@@ -509,7 +498,7 @@ function M.queue_viewed_sync(path, viewed)
   end
 
   state.viewed_sync_queue[path] = viewed == true
-  M.persist_viewed_state()
+  M.persist_viewed_path(path)
 end
 
 --- Drop path from the queue once `viewed` reached GitHub -- only if that is
@@ -521,7 +510,7 @@ function M.clear_queued_viewed_sync(path, viewed)
   end
 
   state.viewed_sync_queue[path] = nil
-  M.persist_viewed_state()
+  M.persist_viewed_path(path)
 end
 
 function M.sync_viewed_path_to_github_async(path, viewed, opts)

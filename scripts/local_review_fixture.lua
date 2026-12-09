@@ -82,7 +82,7 @@ assert(not local_provider.resolve({ "no-such-ref" }, cwd), "an unknown base shou
 -- The store lives under --git-common-dir, keyed by branch, so removing a linked
 -- worktree (git worktree remove, wt remove) never takes its comments with it.
 local main_store = assert(local_provider.store_for(cwd, "feature"), "no store for the main checkout")
-assert(main_store:find("/.git/review-mode/feature.json", 1, true), "main store path wrong: " .. main_store)
+assert(main_store:find("/.git/review-mode/store.db::feature", 1, true), "main store wrong: " .. main_store)
 assert(
   local_provider.store_for(cwd, "feat/x") ~= local_provider.store_for(cwd, "feat_x"),
   "feat/x and feat_x share a comment store"
@@ -95,7 +95,8 @@ assert(linked_git_dir:find("/worktrees/", 1, true), "not a linked worktree: " ..
 local linked_store = assert(local_provider.store_for(linked, "wt/branch"), "no store for the linked worktree")
 assert(not linked_store:find("/worktrees/", 1, true), "linked worktree store is inside its own git dir")
 local function git_dir_of(store)
-  return vim.uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(store)))
+  local path = store:match("^(.-)::")
+  return vim.uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(path)))
 end
 assert(
   git_dir_of(linked_store) == git_dir_of(main_store),
@@ -112,15 +113,48 @@ vim.fn.writefile(
 local migrated = assert(local_provider.resolve({}, linked), "resolve in the linked worktree failed")
 assert(migrated.pr == "wt/branch", "the store key is not the linked worktree's branch: " .. tostring(migrated.pr))
 assert(migrated.local_store == linked_store, "resolve did not use the common-dir store")
-assert(vim.fn.filereadable(linked_store) == 1, "the old store was not migrated to " .. linked_store)
-assert(read(linked_store) == read(legacy), "the migrated store lost content")
+-- the json doc is a row in the linked worktree's store.db now
+local legacy_db, legacy_row = linked_store:match("^(.-)::(.*)$")
+local rows_out = vim.fn.system({
+  "sqlite3",
+  "-batch",
+  "-json",
+  legacy_db,
+  string.format("SELECT data FROM payloads WHERE review_key = '%s' AND kind = 'local';", legacy_row),
+})
+assert(vim.v.shell_error == 0, "could not read the migrated store: " .. rows_out)
+local rows = vim.trim(rows_out) == "" and {} or vim.json.decode(rows_out)
+assert(#rows == 1, "the old store was not migrated into " .. legacy_db)
+assert(
+  vim.deep_equal(vim.json.decode(rows[1].data), vim.json.decode(read(legacy .. ".migrated"))),
+  "the migrated store lost content"
+)
 
 -- `main HEAD` keys by the branch HEAD is on, not "HEAD" shared by every branch
 local by_head = assert(local_provider.resolve({ "main", "HEAD" }, linked), "resolve main HEAD failed")
 assert(by_head.pr == "wt/branch", "HEAD was not resolved to its branch: " .. tostring(by_head.pr))
 
+-- The comment doc is a row of the repo's store.db ("<db>::<branch>"); read it
+-- the way an outside process would.
+local function payload(store)
+  local db_path, row_key = store:match("^(.-)::(.*)$")
+  local out = vim.fn.system({
+    "sqlite3",
+    "-batch",
+    "-cmd",
+    ".timeout 5000",
+    "-json",
+    db_path,
+    string.format("SELECT data FROM payloads WHERE review_key = '%s' AND kind = 'local';", row_key),
+  })
+  assert(vim.v.shell_error == 0, "could not read the store: " .. out)
+  -- -json prints nothing for an empty result set
+  local rows = vim.trim(out) == "" and {} or vim.json.decode(out)
+  return rows[1] and rows[1].data
+end
+
 git({ "worktree", "remove", "--force", linked })
-assert(vim.fn.filereadable(linked_store) == 1, "removing the worktree deleted its local comments")
+assert(payload(linked_store), "removing the worktree deleted its local comments")
 git({ "branch", "-D", "wt/branch" })
 
 -- A local review of the working tree ---------------------------------------------
@@ -165,7 +199,7 @@ assert(worktree_diff:find("worktree only", 1, true), "an uncommitted edit was le
 
 local store = assert(api.local_store(), "no local comment store on the session")
 assert(store == main_store, "session store is not the one store_for computes")
-vim.fn.delete(store)
+vim.fn.delete((store:match("^(.-)::")))
 api.reload_comments()
 assert(api.comment_count("file.txt") == 0, "a fresh store should hold no comments")
 
@@ -202,12 +236,13 @@ assert(
 )
 
 -- On disk: under the git dir, never tracked, structured and readable.
-assert(vim.fn.filereadable(store) == 1, "the store was not written")
+local db_path = store:match("^(.-)::")
+assert(payload(store), "the store was not written")
 assert(
-  vim.fn.system({ "git", "ls-files", "--error-unmatch", store }) and vim.v.shell_error ~= 0,
+  vim.fn.system({ "git", "ls-files", "--error-unmatch", db_path }) and vim.v.shell_error ~= 0,
   "the store is tracked"
 )
-local text = read(store)
+local text = payload(store)
 local doc = vim.json.decode(text)
 assert(doc.version == 1 and doc.next_id == 3, "store header wrong: " .. text)
 assert(#doc.threads == 2, "store did not keep both threads")
@@ -242,7 +277,7 @@ run(api.delete_comment, "c3")
 assert(#api.threads({ path = "file.txt" })[1].comments == 1, "delete did not remove the reply")
 run(api.delete_comment, "c2")
 assert(api.comment_count("nested/other.txt") == 0, "deleting the last comment left the thread behind")
-assert(#vim.json.decode(read(store)).threads == 1, "an empty thread was kept on disk")
+assert(#vim.json.decode(payload(store)).threads == 1, "an empty thread was kept on disk")
 
 -- and it all survives a reload from disk, which is what an agent relies on
 api.reload_comments()
@@ -336,13 +371,14 @@ require("review_mode.panel").composer_cancel()
 -- a store that no longer parses is set aside, never treated as empty and
 -- written over by the next comment
 local corrupt_text = '{"version":1,"threads":[ half written'
-vim.fn.writefile({ corrupt_text }, main_store)
+local main_db = main_store:match("^(.-)::")
+vim.fn.writefile({ corrupt_text }, main_db)
 run(api.local_comment, { path = "file.txt", line = 2, body = "after the damage" })
-local aside = vim.fn.glob(main_store .. ".corrupt-*", false, true)
+local aside = vim.fn.glob(main_db .. ".corrupt-*", false, true)
 assert(#aside == 1, "a corrupt local store was not kept aside")
 assert(read(aside[1]) == corrupt_text, "the corrupt local store was overwritten")
 assert(notified("kept it as"), "setting the corrupt store aside was not announced")
-assert(#vim.json.decode(read(main_store)).threads == 1, "the new comment did not start a fresh store")
+assert(#vim.json.decode(payload(main_store)).threads == 1, "the new comment did not start a fresh store")
 
 pr.stop()
 vim.fn.writefile({ "deep", "feature" }, dirty)

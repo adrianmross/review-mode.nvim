@@ -150,7 +150,14 @@ local function viewed_sync_queue_count()
   if not vim.uv.fs_stat(path) then
     return 0
   end
-  local out = vim.fn.system({ "sqlite3", "-batch", path, "SELECT count(*) FROM marks WHERE kind = 'queue';" })
+  local out = vim.fn.system({
+    "sqlite3",
+    "-batch",
+    "-cmd",
+    ".timeout 5000",
+    path,
+    "SELECT count(*) FROM marks WHERE kind = 'queue';",
+  })
   return tonumber(vim.trim(out)) or 0
 end
 

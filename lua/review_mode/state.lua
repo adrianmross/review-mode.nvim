@@ -243,6 +243,8 @@ local state = {
   hunk_viewed = {},
   viewed_sync_queue = {},
   viewed_store = nil,
+  -- the session's pending-review drafts, loaded on first list() (review.lua)
+  review_drafts = nil,
   dir_totals = nil,
   viewed_loading = false,
   viewed_sync_loading = false,
@@ -574,6 +576,7 @@ function M.reset_review_data()
   state.viewed = {}
   state.hunk_viewed = {}
   state.viewed_sync_queue = {}
+  state.review_drafts = nil
   state.viewed_loading = false
   state.viewed_sync_loading = false
   state.viewed_sync_pending = false

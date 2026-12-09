@@ -2097,7 +2097,7 @@ function M.set_viewed(path, viewed)
 
   viewed = viewed ~= false
   viewed_state.set_viewed_path(path, viewed)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, viewed)
   schedule_comments_ui_refresh()
   return true
@@ -2121,7 +2121,7 @@ function M.toggle_viewed(path)
 
   local viewed = not state.viewed[path]
   viewed_state.set_viewed_path(path, viewed)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, viewed)
   schedule_comments_ui_refresh()
   vim.notify((viewed and "Marked viewed: " or "Marked unviewed: ") .. path, vim.log.levels.INFO)
@@ -2145,7 +2145,7 @@ function M.mark_viewed(path, opts)
   end
 
   viewed_state.set_viewed_path(path, true)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, true)
   schedule_comments_ui_refresh()
   if not opts.silent then
