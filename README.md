@@ -408,9 +408,10 @@ fires is one you learn to ignore. `review = { submit_check = false }` turns it
 off; `api.review_readiness()` returns the same counts. A local review has no
 GitHub review to submit, so submitting there is refused without a prompt.
 
-Two limits: replies always post immediately, because the reviews endpoint only
-batches new comments; and a pending review you started in the GitHub web UI is
-separate from these drafts, so submitting here leaves that one open.
+One limit: replies always post immediately, because the reviews endpoint only
+batches new comments. A pending review already open on GitHub (web UI,
+another client) is joined, not duplicated: submitting attaches these drafts
+to it as review threads and submits that review.
 
 ## API
 
@@ -661,8 +662,12 @@ Review mode works for the author too, for the round after the feedback lands:
 With `mode.workspace = "tab"` the review gets its own tabpage. Entering
 switches to it, stepping out returns you to the tab you came from, and the
 review layout survives in between — so you can flip between "my work" and "the
-review" without either disturbing the other. Ending the session closes the tab.
-The default, `"inplace"`, never touches your windows.
+review" without either disturbing the other. File jumps (`]f`, threads, opens)
+land in the tab's file window: a jump from the tree or the panel never
+replaces what is under the cursor, and a window you opened yourself keeps its
+buffer. Closing the tab — or its last file window — ends the session, so `:q`
+there does what `:ReviewModeStop` does. The default, `"inplace"`, never
+touches your windows.
 
 ### Review inbox
 

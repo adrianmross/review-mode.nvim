@@ -285,6 +285,7 @@ local state = {
   saved_session_keys = {},
   workspace_tab = nil,
   return_tab = nil,
+  nav_win = nil,
   -- per-session override of config.mode.workspace ("tab" for checkout reviews)
   workspace = nil,
   -- Local reviews ------------------------------------------------------------
