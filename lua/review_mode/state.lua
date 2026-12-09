@@ -105,6 +105,7 @@ local defaults = {
   mode = {
     enabled = true,
     workspace = "inplace",
+    quit_confirm = true,
     signs_when_out = true,
     gitsigns_follows = true,
     -- ]c is a hunk, as in stock Vim and gitsigns (in a diff window it stays
