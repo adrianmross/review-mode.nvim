@@ -666,8 +666,9 @@ review" without either disturbing the other. File jumps (`]f`, threads, opens)
 land in the tab's file window: a jump from the tree or the panel never
 replaces what is under the cursor, and a window you opened yourself keeps its
 buffer. Closing the tab — or its last file window — ends the session, so `:q`
-there does what `:ReviewModeStop` does. The default, `"inplace"`, never
-touches your windows.
+there does what `:ReviewModeStop` does; `mode.quit_confirm` asks before a
+quit there ends it (queued drafts and viewed marks are kept either way).
+The default, `"inplace"`, never touches your windows.
 
 ### Review inbox
 
@@ -1330,6 +1331,7 @@ require("review_mode").setup({
   mode = {
     enabled = true,
     workspace = "inplace",
+    quit_confirm = true, -- ask before a quit in the workspace tab's last file window ends the review
     signs_when_out = true,
     gitsigns_follows = true,
     keys = {

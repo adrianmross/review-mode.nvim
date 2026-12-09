@@ -77,29 +77,65 @@ vim.cmd("quit")
 settle()
 assert(api.is_active(), "closing one of two file windows ended the review")
 
--- quitting the last file window ends the session: the leftover special window
--- cannot hold a zombie review open
+-- quitting the last file window asks first; "keep" aborts the quit
 vim.cmd("vsplit")
 local leftover_win = vim.api.nvim_get_current_win()
 vim.api.nvim_win_set_buf(leftover_win, vim.api.nvim_create_buf(false, true))
 vim.bo[vim.api.nvim_win_get_buf(leftover_win)].buftype = "nofile"
+
+local confirms = 0
+local confirm_answer = 2
+vim.fn.confirm = function()
+  confirms = confirms + 1
+  return confirm_answer
+end
+
+vim.api.nvim_set_current_win(nav)
+pcall(vim.cmd, "quit") -- "keep" aborts the :q, and the abort surfaces as an error
+settle()
+assert(confirms == 1, "quitting the review's last window did not ask first")
+assert(api.is_active(), "keeping the review still ended the session")
+assert(vim.api.nvim_win_is_valid(nav), "keeping the review still closed its window")
+
+-- "stop" lets the quit through; the leftover special window cannot hold a
+-- zombie review open
+confirm_answer = 1
 vim.api.nvim_set_current_win(nav)
 vim.cmd("quit")
 wait_for(function()
   return not api.is_active()
 end, "the session survived losing the workspace's last file window")
+assert(confirms == 2, "the accepted quit never asked")
 assert(not vim.api.nvim_tabpage_is_valid(review_tab), "losing the review's windows left the workspace tab open")
 
--- closing the whole tab also ends the session
+-- quit_confirm = false asks nothing
+pr.config().mode.quit_confirm = false
 pr.start()
 wait_for(function()
   return api.is_active() and state.maps_loaded
 end, "the review did not reload")
 review_tab = state.workspace_tab
+nav = state.nav_win
+vim.api.nvim_set_current_win(nav)
+vim.cmd("quit")
+wait_for(function()
+  return not api.is_active()
+end, "the session survived the unconfirmed quit")
+assert(confirms == 2, "quit_confirm = false still asked")
+assert(not vim.api.nvim_tabpage_is_valid(review_tab), "the unconfirmed quit left the workspace tab open")
+
+-- closing the whole tab also ends the session, and asks nothing
+pr.config().mode.quit_confirm = true
+pr.start()
+wait_for(function()
+  return api.is_active() and state.maps_loaded
+end, "the review did not reload again")
+review_tab = state.workspace_tab
 vim.cmd("tabclose!")
 wait_for(function()
   return not api.is_active()
 end, "the session survived losing its workspace tab")
+assert(confirms == 2, "closing the workspace tab asked")
 
 pr.stop()
 harness.done()

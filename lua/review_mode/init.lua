@@ -1280,6 +1280,38 @@ function nav_window()
   return nil
 end
 
+-- Quitting the workspace tab's last file window ends the session, so it asks
+-- first: a stray :q should not throw a review away. "Keep" aborts the quit;
+-- tree and panel windows never ask, and the prompt stays silent when another
+-- file window survives.
+local function confirm_workspace_quit()
+  if not state.active or workspace_kind() ~= "tab" or not state.config.mode.quit_confirm then
+    return
+  end
+  local tab = state.workspace_tab
+  if not tab or not vim.api.nvim_tabpage_is_valid(tab) then
+    return
+  end
+  local current = vim.api.nvim_get_current_win()
+  if not real_file_win(current) or vim.api.nvim_win_get_tabpage(current) ~= tab then
+    return
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+    if win ~= current and real_file_win(win) then
+      return
+    end
+  end
+  if
+    vim.fn.confirm(
+      "This is the review's last window: quitting ends it (drafts are kept).",
+      "&Stop the review\n&Keep reviewing",
+      2
+    ) ~= 1
+  then
+    error("Review Mode: quit cancelled")
+  end
+end
+
 -- The workspace tab is the review: its last file window quitting, or the tab
 -- itself going away, ends the session the same as :ReviewModeStop. A leftover
 -- tree or panel then cannot hold a zombie session open.
@@ -1287,16 +1319,15 @@ local function maybe_stop_workspace()
   if not state.active or workspace_kind() ~= "tab" or not state.workspace_tab then
     return
   end
-  if not vim.api.nvim_tabpage_is_valid(state.workspace_tab) then
-    teardown()
-    return
-  end
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.workspace_tab)) do
-    if real_file_win(win) then
-      return
+  if vim.api.nvim_tabpage_is_valid(state.workspace_tab) then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.workspace_tab)) do
+      if real_file_win(win) then
+        return
+      end
     end
   end
   teardown()
+  vim.notify("Review Mode stopped")
 end
 
 local function close_workspace()
@@ -3721,6 +3752,11 @@ function M.setup(opts)
       -- windows and tabs are mid-teardown when these fire; count them settled
       vim.schedule(maybe_stop_workspace)
     end,
+  })
+
+  vim.api.nvim_create_autocmd("QuitPre", {
+    group = vim.api.nvim_create_augroup("normal_review_mode_quit", { clear = true }),
+    callback = confirm_workspace_quit,
   })
 
   vim.api.nvim_create_autocmd("User", {
