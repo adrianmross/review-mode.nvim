@@ -9,11 +9,12 @@
 #
 # Each draft is checked against the PR diff inside Neovim before anything is
 # saved. Prints { accepted, rejected } as JSON; exits 1 on an error or any
-# rejection, 2 when no session is running for the PR.
+# rejection, 2 when no session is running for the PR, 3 when Neovim is busy on
+# a prompt (REVIEW_MODE_PENDING_TIMEOUT seconds, default 10).
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  sed -n '4,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 64
 fi
 repo=$1 pr=$2 drafts=$3
@@ -29,11 +30,34 @@ fi
 server=$(head -n1 "$server_file")
 
 abs=$(cd "$(dirname "$drafts")" && pwd)/$(basename "$drafts")
-out=$(nvim --server "$server" --remote-expr \
-  "luaeval('require(\"review_mode.api\").import_pending_file(_A)', '$abs')") || {
+# Neovim answers --remote-expr only when it is free: a hit-enter prompt ("Press
+# ENTER") or a confirm dialog holds it, and nvim --server has no timeout of its
+# own, so wait a bounded time rather than hang.
+wait_s=${REVIEW_MODE_PENDING_TIMEOUT:-10}
+# A request queued behind a prompt still runs once the prompt clears, after
+# this script has given up on it; the deadline makes Neovim refuse it then.
+deadline=$(($(date +%s) + wait_s))
+result=$(mktemp)
+trap 'rm -f "$result"' EXIT
+nvim --server "$server" --remote-expr \
+  "luaeval('require(\"review_mode.api\").import_pending_file(_A[1], _A[2])', ['$abs', $deadline])" >"$result" 2>&1 &
+pid=$!
+elapsed=0
+while kill -0 "$pid" 2>/dev/null; do
+  if [ "$elapsed" -ge "$((wait_s * 10))" ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    echo "review-mode-pending: Neovim at $server did not answer within ${wait_s}s; it is probably waiting on a prompt (Press ENTER or a question). Answer it and run this again; nothing was imported." >&2
+    exit 3
+  fi
+  sleep 0.1
+  elapsed=$((elapsed + 1))
+done
+if ! wait "$pid"; then
   echo "review-mode-pending: could not reach Neovim at $server (stale session?)" >&2
   exit 2
-}
+fi
+out=$(cat "$result")
 printf '%s\n' "$out"
 case "$out" in
   *'"error"'* | *'"rejected":[{'*) exit 1 ;;

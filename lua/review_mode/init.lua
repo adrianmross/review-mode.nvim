@@ -1611,23 +1611,36 @@ local function load_review_async(generation, opts)
       open_initial_change()
     end
 
-    -- a local review's base is a merge-base sha: show enough of it to read
-    local base = state.base or "?"
-    if #base >= 40 and base:match("^%x+$") then
-      base = base:sub(1, 10)
-    end
     warn_stale_base()
 
-    vim.notify(
-      string.format(
-        "Review Mode: %s#%s against %s (%d files)",
-        state.repo or "repo",
-        state.pr or "?",
-        base,
-        #state.file_order
-      )
-    )
+    vim.notify(M.start_notice())
   end)
+end
+
+--- What the review reviews, in one line that fits the command line: a notice
+--- that wraps raises a hit-enter prompt, which also stalls anything talking to
+--- this Neovim over --server until someone presses Enter. The base is the first
+--- thing given up, then the repo.
+function M.start_notice(width)
+  width = width or vim.v.echospace
+  local pr = state.pr or "?"
+  local files = string.format("(%d files)", #state.file_order)
+  -- a local review's base is a merge-base sha: show enough of it to read
+  local base = state.base or "?"
+  if #base >= 40 and base:match("^%x+$") then
+    base = base:sub(1, 10)
+  end
+  local candidates = {
+    string.format("Review Mode: %s#%s against %s %s", state.repo or "repo", pr, base, files),
+    string.format("Review Mode: %s#%s %s", state.repo or "repo", pr, files),
+    string.format("Review Mode: #%s %s", pr, files),
+  }
+  for _, notice in ipairs(candidates) do
+    if vim.fn.strdisplaywidth(notice) <= width then
+      return notice
+    end
+  end
+  return candidates[#candidates]
 end
 
 local function load_metadata_async(generation, callback)
