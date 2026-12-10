@@ -662,6 +662,48 @@ function M.post_pending(id, callback)
   return false
 end
 
+--- Queue several drafts at once, each checked against the PR diff first.
+--- See review.import: drafts take a line, a range or a text `match`;
+--- opts.author, opts.commit. Returns { accepted, rejected } or nil, err.
+function M.import_pending(drafts, opts)
+  return review.import(drafts, opts)
+end
+
+--- import_pending for a tool outside Neovim: reads a JSON file
+--- { drafts = [...], author?, commit? } and returns the result as JSON
+--- ({ accepted, rejected } or { error }), for nvim --server --remote-expr.
+function M.import_pending_file(path)
+  local ok, input = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), "\n"))
+  if not ok or type(input) ~= "table" or type(input.drafts) ~= "table" then
+    return vim.json.encode({ error = "expected a JSON object with a drafts list: " .. tostring(path) })
+  end
+  local result, err = review.import(input.drafts, { author = input.author, commit = input.commit })
+  if not result then
+    return vim.json.encode({ error = err })
+  end
+  local rejected = {}
+  for _, entry in ipairs(result.rejected) do
+    rejected[#rejected + 1] = {
+      path = entry.draft.path,
+      line = entry.draft.line or entry.draft.start_line,
+      match = entry.draft.match,
+      reason = entry.reason,
+    }
+  end
+  local accepted = {}
+  for _, draft in ipairs(result.accepted) do
+    accepted[#accepted + 1] =
+      { id = draft.id, path = draft.path, start_line = draft.start_line, end_line = draft.end_line }
+  end
+  return vim.json.encode({ accepted = accepted, rejected = rejected })
+end
+
+--- Where this session's Neovim server address is written, for tools outside
+--- Neovim (nvim --server <addr> --remote-expr ...); nil without a session.
+function M.server_path()
+  return review.server_path()
+end
+
 --- Replace a pending draft's body. Returns true, or false and an error.
 function M.update_pending(id, body)
   return review.update(id, body)

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Queue pending review comments into a running review-mode.nvim session.
+#
+#   review-mode-pending <owner/repo> <pr> <drafts.json>
+#
+# drafts.json: { "author": "devin", "commit": "<sha>", "drafts": [
+#   { "path": "src/a.ts", "match": "unique text on the line", "body": "..." },
+#   { "path": "src/a.ts", "start_line": 10, "end_line": 12, "body": "..." } ] }
+#
+# Each draft is checked against the PR diff inside Neovim before anything is
+# saved. Prints { accepted, rejected } as JSON; exits 1 on an error or any
+# rejection, 2 when no session is running for the PR.
+set -euo pipefail
+
+if [ "$#" -ne 3 ]; then
+  sed -n '4,11p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 64
+fi
+repo=$1 pr=$2 drafts=$3
+[ -r "$drafts" ] || { echo "review-mode-pending: cannot read $drafts" >&2; exit 64; }
+
+key=$(printf '%s_%s' "$(printf '%s' "$repo" | tr '/' '_')" "$pr" | sed 's/[^A-Za-z0-9_.-]/_/g')
+state=${XDG_STATE_HOME:-$HOME/.local/state}/${NVIM_APPNAME:-nvim}
+server_file=$state/review-mode-reviews/$key.server
+if [ ! -r "$server_file" ]; then
+  echo "review-mode-pending: no review session for $repo#$pr (start one: nvim +'ReviewModeCheckout $pr')" >&2
+  exit 2
+fi
+server=$(head -n1 "$server_file")
+
+abs=$(cd "$(dirname "$drafts")" && pwd)/$(basename "$drafts")
+out=$(nvim --server "$server" --remote-expr \
+  "luaeval('require(\"review_mode.api\").import_pending_file(_A)', '$abs')") || {
+  echo "review-mode-pending: could not reach Neovim at $server (stale session?)" >&2
+  exit 2
+}
+printf '%s\n' "$out"
+case "$out" in
+  *'"error"'* | *'"rejected":[{'*) exit 1 ;;
+esac
