@@ -105,6 +105,7 @@ local defaults = {
   mode = {
     enabled = true,
     workspace = "inplace",
+    quit_confirm = true,
     signs_when_out = true,
     gitsigns_follows = true,
     -- ]c is a hunk, as in stock Vim and gitsigns (in a diff window it stays
@@ -293,6 +294,7 @@ local state = {
   saved_session_keys = {},
   workspace_tab = nil,
   return_tab = nil,
+  nav_win = nil,
   -- per-session override of config.mode.workspace ("tab" for checkout reviews)
   workspace = nil,
   -- Local reviews ------------------------------------------------------------

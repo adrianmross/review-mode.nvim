@@ -14,7 +14,7 @@ local util = require("review_mode.util")
 local hooks = require("review_mode.hooks")
 
 local name = "review-mode://local"
-local hint = "<CR> jump · r reply · R resolve · e edit · dd delete · q close"
+local hint = "<CR> jump to the code · r reply · e edit · dd delete · x resolve · q close"
 
 local ns = vim.api.nvim_create_namespace("review_mode_local_buffer")
 
@@ -222,7 +222,7 @@ function M.open()
   end
   map("<CR>", with_thread(jump))
   map("r", with_thread(reply))
-  map("R", with_thread(resolve))
+  map("x", with_thread(resolve))
   map("e", with_thread(edit))
   map("dd", with_thread(delete))
   map("q", M.close)

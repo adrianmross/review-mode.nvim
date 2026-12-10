@@ -640,6 +640,33 @@ function M.can_add_pending()
   return review.can_queue()
 end
 
+--- Post one pending draft now as its own comment, without submitting a
+--- review. The draft is dropped only once the comment posts.
+--- callback(ok, err, url).
+function M.post_pending(id, callback)
+  callback = callback or function() end
+  for _, draft in ipairs(review.list()) do
+    if draft.id == id then
+      return M.comment(
+        { path = draft.path, start_line = draft.start_line, end_line = draft.end_line, body = draft.body },
+        function(ok, err, url)
+          if ok then
+            review.remove(id)
+          end
+          callback(ok, err, url)
+        end
+      )
+    end
+  end
+  callback(false, "pending comment not found")
+  return false
+end
+
+--- Replace a pending draft's body. Returns true, or false and an error.
+function M.update_pending(id, body)
+  return review.update(id, body)
+end
+
 function M.remove_pending(id)
   return review.remove(id)
 end

@@ -199,7 +199,7 @@ layer goes.
 
 | key | action |
 |---|---|
-| `<leader>rt` | toggle the thread panel |
+| `<leader>rt` | open the thread on this line (or toggle the thread panel) |
 | `<leader>rr` | comment: on a line you edited, suggests your edit; else replies to the thread on this line, or starts one where there is none (a visual range always starts one) |
 | `<leader>rR` | start a new thread here, even over an existing one |
 | `<leader>rx` | resolve / unresolve the thread on this line |
@@ -212,9 +212,12 @@ layer goes.
 | `<leader>rq` | end the review |
 
 `r` is the comment letter throughout: `<leader>rr` comments, `]r` moves between
-threads, and the panel's keys are the session keys without `<leader>r` (`r`,
-`R`, `x`, `s`). A line with several threads asks which to reply to, or whether
-to start another. `:ReviewModeComment` and `:ReviewModeReply` stay explicit.
+threads (in the panel too, where `]m` moves between comments), and the panel's
+keys are the session keys without `<leader>r` (`r`, `R`, `x`, `s`). A line with
+several threads asks which to reply to, or whether to start another.
+`:ReviewModeComment` and `:ReviewModeReply` stay explicit. `<leader>rt` goes
+into the thread on the cursor line; the panel's winbar shows only the keys that
+act on the comment under the cursor, and `?` lists them all.
 
 Neither layer takes `<Tab>`/`<S-Tab>` or `gt`: buffer-cycling plugins such as
 bufferline use the first two, `gt` is Vim's `:tabnext`, and a checkout review
@@ -407,9 +410,10 @@ fires is one you learn to ignore. `review = { submit_check = false }` turns it
 off; `api.review_readiness()` returns the same counts. A local review has no
 GitHub review to submit, so submitting there is refused without a prompt.
 
-Two limits: replies always post immediately, because the reviews endpoint only
-batches new comments; and a pending review you started in the GitHub web UI is
-separate from these drafts, so submitting here leaves that one open.
+One limit: replies always post immediately, because the reviews endpoint only
+batches new comments. A pending review already open on GitHub (web UI,
+another client) is joined, not duplicated: submitting attaches these drafts
+to it as review threads and submits that review.
 
 ## API
 
@@ -554,7 +558,7 @@ prefer.
 | `on_highlights_changed` | `ReviewModeHighlightsChanged` | the colorscheme changed and the thread highlight groups were redefined |
 | `on_viewed_changed` | `ReviewModeViewedChanged` | viewed state changes |
 | `on_panel_open` / `on_panel_close` | `ReviewModePanelOpen` / `Close` | the thread panel opens or closes |
-| `on_comment_posted` | `ReviewModeCommentPosted` | you post a comment or reply |
+| `on_comment_posted` | `ReviewModeCommentPosted` | you post a comment or reply (its `url` included) |
 | `on_thread_resolved` | `ReviewModeThreadResolved` | you resolve or unresolve a thread |
 | `on_checkout_ready` | `ReviewModeCheckoutReady` | a PR worktree is ready to review |
 | `on_checkout_removed` | `ReviewModeCheckoutRemoved` | a review worktree is removed |
@@ -562,7 +566,7 @@ prefer.
 | `on_comment_edited` | `ReviewModeCommentEdited` | you edit one of your comments |
 | `on_comment_deleted` | `ReviewModeCommentDeleted` | you delete one of your comments |
 | `on_pending_changed` | `ReviewModePendingChanged` | a pending review comment is added, dropped, or submitted |
-| `on_review_submitted` | `ReviewModeReviewSubmitted` | a review is submitted (`{ event, count }`) |
+| `on_review_submitted` | `ReviewModeReviewSubmitted` | a review is submitted (`{ event, count, url }`) |
 | `on_suggestion_accepted` | `ReviewModeSuggestionAccepted` | a suggestion is applied as a trial (`{ id, path, line, thread_id, added, removed }`) |
 | `on_suggestion_reverted` | `ReviewModeSuggestionReverted` | a trial suggestion is reverted |
 | `on_ci_loaded` | `ReviewModeCiLoaded` | CI annotations for the PR head are fetched (or cleared) |
@@ -660,7 +664,12 @@ Review mode works for the author too, for the round after the feedback lands:
 With `mode.workspace = "tab"` the review gets its own tabpage. Entering
 switches to it, stepping out returns you to the tab you came from, and the
 review layout survives in between — so you can flip between "my work" and "the
-review" without either disturbing the other. Ending the session closes the tab.
+review" without either disturbing the other. File jumps (`]f`, threads, opens)
+land in the tab's file window: a jump from the tree or the panel never
+replaces what is under the cursor, and a window you opened yourself keeps its
+buffer. Closing the tab — or its last file window — ends the session, so `:q`
+there does what `:ReviewModeStop` does; `mode.quit_confirm` asks before a
+quit there ends it (queued drafts and viewed marks are kept either way).
 The default, `"inplace"`, never touches your windows.
 
 ### Review inbox
@@ -1333,6 +1342,7 @@ require("review_mode").setup({
   mode = {
     enabled = true,
     workspace = "inplace",
+    quit_confirm = true, -- ask before a quit in the workspace tab's last file window ends the review
     signs_when_out = true,
     gitsigns_follows = true,
     keys = {

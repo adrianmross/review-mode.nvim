@@ -60,7 +60,10 @@ assert(vim.fn.maparg("<S-Tab>", "n", false, true).desc == "bufferline prev", "th
 assert(vim.fn.maparg("gt", "n") == "", "the mode layer took over Vim's gt")
 
 -- session layer: leader actions are live for the whole review
-assert(desc("<leader>rt") == "Review: toggle thread panel", "<leader>rt is not the thread panel in a review")
+assert(
+  desc("<leader>rt") == "Review: open the thread on this line (or toggle the panel)",
+  "<leader>rt is not the thread panel in a review"
+)
 assert(desc("<leader>rf") == "Review: changed files", "<leader>rf is not installed in a review")
 -- r is the comment letter: rr comments (in visual mode too), rR forces a new thread
 local rr = "Review: comment (replies to a thread on the line)"
@@ -88,7 +91,10 @@ assert(by_label["Expand / collapse unchanged lines (zR / zM)"].key == nil, "an u
 -- step out: the mode layer goes, the session layer stays
 pr.leave()
 assert(desc("]c") ~= "review-mode ]c", "stepping out left ]c installed")
-assert(desc("<leader>rt") == "Review: toggle thread panel", "stepping out dropped the session keys")
+assert(
+  desc("<leader>rt") == "Review: open the thread on this line (or toggle the panel)",
+  "stepping out dropped the session keys"
+)
 pr.enter()
 assert(desc("]c") == "review-mode ]c", "stepping back in did not reinstall ]c")
 
@@ -249,6 +255,9 @@ end, 20)
 assert(desc("]c") ~= "review-mode ]c", "mode.keys = {} still installed ]c")
 -- a false value drops just that key and keeps the rest
 assert(vim.fn.maparg("<leader>rq", "n") == "", "session key set to false was still installed")
-assert(desc("<leader>rt") == "Review: toggle thread panel", "dropping one session key dropped the others")
+assert(
+  desc("<leader>rt") == "Review: open the thread on this line (or toggle the panel)",
+  "dropping one session key dropped the others"
+)
 pr.stop()
 harness.done()

@@ -232,23 +232,23 @@ assert(
 
 vim.api.nvim_win_set_cursor(panel_win, { 1, 0 })
 for index = 1, 4 do
-  press("]r")
+  press("]m")
   assert(
     cursor_row() == headers[index],
-    string.format("]r stop %d landed on line %d, wanted %d", index, cursor_row(), headers[index])
+    string.format("]m stop %d landed on line %d, wanted %d", index, cursor_row(), headers[index])
   )
 end
-press("]r")
-assert(cursor_row() == headers[4], "]r past the last message should stay on it")
+press("]m")
+assert(cursor_row() == headers[4], "]m past the last message should stay on it")
 for index = 3, 1, -1 do
-  press("[r")
+  press("[m")
   assert(
     cursor_row() == headers[index],
-    string.format("[r stop %d landed on line %d, wanted %d", index, cursor_row(), headers[index])
+    string.format("[m stop %d landed on line %d, wanted %d", index, cursor_row(), headers[index])
   )
 end
 
--- ]] is the coarser motion: thread headers, which is where ]r used to land
+-- ]r is the coarser motion: thread headers, as ]r moves between threads in the code
 local thread_rows = {}
 for index, line in ipairs(lines()) do
   if line:match("^── file%.txt:") then
@@ -256,12 +256,12 @@ for index, line in ipairs(lines()) do
   end
 end
 assert(#thread_rows == 2, "expected two thread headers, got " .. #thread_rows)
--- from inside the first thread, ]] skips the rest of its messages
+-- from inside the first thread, ]r skips the rest of its messages
 vim.api.nvim_win_set_cursor(panel_win, { headers[2], 0 })
-press("]]")
-assert(cursor_row() == thread_rows[2], "]] did not step to the second thread, it landed on " .. cursor_row())
-press("[[")
-assert(cursor_row() == thread_rows[1], "[[ did not step back a thread, it landed on " .. cursor_row())
+press("]r")
+assert(cursor_row() == thread_rows[2], "]r did not step to the second thread, it landed on " .. cursor_row())
+press("[r")
+assert(cursor_row() == thread_rows[1], "[r did not step back a thread, it landed on " .. cursor_row())
 
 -- collapse_suggestions = false -------------------------------------------------
 

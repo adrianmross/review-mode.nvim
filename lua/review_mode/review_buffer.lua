@@ -14,7 +14,9 @@ local hooks = require("review_mode.hooks")
 
 local name = "review-mode://review"
 local body_marker = "── Review body (everything below is sent with the review) ──"
-local hint = "<CR> jump · dd drop · C-s comment · C-a approve · C-x request changes · q close"
+local hint = "<CR> jump · e edit · P post now · dd drop · C-s submit review · ? more"
+local hint_full = "<CR> jump to the code · e edit · P post this one now · dd drop · "
+  .. "C-s submit as comment · C-a approve · C-x request changes · q close · ? less"
 
 local events = { comment = "COMMENT", approve = "APPROVE", request_changes = "REQUEST_CHANGES" }
 
@@ -125,6 +127,26 @@ local function jump()
   api.goto_file(draft.path, draft.end_line)
 end
 
+local function post_now()
+  local draft = draft_at_cursor()
+  if not draft then
+    return
+  end
+  local where = string.format("%s:%d", draft.path, draft.end_line)
+  local prompt = string.format("Post this comment now?\n\n  %s  %s\n", where, draft.body:match("[^\n]*"))
+  if vim.fn.confirm(prompt, "&Post\n&Keep pending", 2) ~= 1 then
+    return
+  end
+  api.post_pending(draft.id)
+end
+
+local function edit()
+  local draft = draft_at_cursor()
+  if draft then
+    require("review_mode.panel").edit_pending(draft)
+  end
+end
+
 local function drop()
   local draft = draft_at_cursor()
   if not draft then
@@ -212,12 +234,15 @@ function M.submit(kind)
     return
   end
 
-  api.submit_review({ event = event, body = body }, function(ok, err)
+  api.submit_review({ event = event, body = body }, function(ok, err, url)
     if not ok then
       vim.notify("Review Mode review failed: " .. tostring(err or "unknown error"), vim.log.levels.ERROR)
       return
     end
-    vim.notify(string.format("Submitted review (%s, %d comment%s)", event, count, count == 1 and "" or "s"))
+    util.announce_posted(
+      string.format("Submitted review (%s, %d comment%s)", event, count, count == 1 and "" or "s"),
+      url
+    )
     M.close()
   end)
 end
@@ -257,6 +282,11 @@ function M.open()
   end
   map("<CR>", jump)
   map("dd", drop)
+  map("P", post_now)
+  map("e", edit)
+  map("?", function()
+    vim.wo.winbar = "Review  │  " .. (vim.wo.winbar:find("? more", 1, true) and hint_full or hint)
+  end)
   map("q", M.close)
   map("<C-s>", function()
     M.submit("comment")

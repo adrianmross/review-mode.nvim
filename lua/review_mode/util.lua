@@ -285,6 +285,23 @@ function M.keep_text(text)
   vim.notify('Review Mode: your text is in the " register (p to put it back)', vim.log.levels.WARN)
 end
 
+--- The web URL GitHub answered a write with, or nil.
+function M.html_url(response)
+  return type(response) == "table" and type(response.html_url) == "string" and response.html_url or nil
+end
+
+--- Say what was posted, with its link copied to the " and + registers, so it
+--- can be opened or checked on GitHub right away.
+function M.announce_posted(message, url)
+  if not url then
+    vim.notify(message)
+    return
+  end
+  vim.fn.setreg('"', url)
+  pcall(vim.fn.setreg, "+", url)
+  vim.notify(string.format("%s (link copied): %s", message, url))
+end
+
 function M.buf_relpath(bufnr)
   bufnr = bufnr or 0
   if bufnr ~= 0 and not vim.api.nvim_buf_is_valid(bufnr) then

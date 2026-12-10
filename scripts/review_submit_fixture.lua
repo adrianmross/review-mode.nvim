@@ -60,6 +60,83 @@ local threads = api.threads({ path = "file.txt", line = 2 })
 local lines = api.render_threads(threads, { width = 60 })
 assert(has_line(lines, "Needs a test") and has_line(lines, "pending"), "draft is not rendered as a pending thread")
 
+-- e and dd on a pending thread act on the draft, not on GitHub
+local panel = require("review_mode.panel")
+local confirm = vim.fn.confirm
+vim.fn.confirm = function()
+  return 1
+end
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+panel.edit_comment()
+assert(vim.bo.filetype == "markdown", "edit did not open the composer on a pending comment")
+assert(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "Needs a test", "composer did not start from the draft body")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Needs a regression test", "second line" })
+pr.composer_submit()
+local edited
+for _, draft in ipairs(api.pending()) do
+  if draft.start_line == 2 then
+    edited = draft
+  end
+end
+assert(edited and edited.body == "Needs a regression test\nsecond line", "edit did not update the draft")
+assert(#api.pending() == 2, "edit changed the number of drafts")
+edited.body = "Needs a test\nsecond line"
+assert(api.update_pending(edited.id, edited.body), "update_pending refused an existing draft")
+assert(not api.update_pending("missing", "x"), "update_pending accepted an unknown draft")
+assert(not api.update_pending(edited.id, "   "), "update_pending accepted an empty body")
+
+local doomed = assert(api.add_pending({ path = "file.txt", line = 7, body = "drop me from the panel" }))
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 7, 0 })
+panel.delete_comment()
+for _, draft in ipairs(api.pending()) do
+  assert(draft.id ~= doomed.id, "delete did not drop the pending comment")
+end
+
+-- P posts one draft on its own, and drops it only once it has posted
+local posted = {}
+local unsubscribe = api.on("comment_posted", function(ctx)
+  posted[#posted + 1] = ctx
+end)
+local solo = assert(api.add_pending({ path = "file.txt", line = 6, body = "post me now" }))
+vim.cmd.edit("file.txt")
+vim.api.nvim_win_set_cursor(0, { 6, 0 })
+panel.open_panel()
+wait_for(function()
+  return panel.panel_win() ~= nil and vim.api.nvim_win_is_valid(panel.panel_win())
+end, "panel did not open")
+vim.api.nvim_set_current_win(panel.panel_win())
+local found
+for row, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+  if line:find("post me now", 1, true) then
+    found = row
+  end
+end
+assert(found, "the pending comment is not in the panel")
+vim.api.nvim_win_set_cursor(0, { found, 0 })
+local pending_bar = vim.wo.winbar
+assert(
+  pending_bar:find("P post now", 1, true) and pending_bar:find("dd drop", 1, true),
+  "pending keys missing: " .. pending_bar
+)
+assert(not pending_bar:find("r reply", 1, true), "a pending comment offered reply: " .. pending_bar)
+vim.api.nvim_feedkeys("P", "mx", false)
+wait_for(function()
+  return #posted == 1
+end, "P did not post the pending comment")
+assert(
+  posted[1].kind == "comment" and posted[1].path == "file.txt" and posted[1].line == 6,
+  "P posted the wrong comment"
+)
+for _, draft in ipairs(api.pending()) do
+  assert(draft.id ~= solo.id, "a posted comment stayed pending")
+end
+assert(#api.pending() == 2, "posting one draft touched the others")
+unsubscribe()
+panel.close_panel()
+vim.fn.confirm = confirm
+
 -- drafts persist through the end of the session
 pr.stop()
 assert(#api.pending() == 0, "drafts leaked out of the session")
@@ -178,6 +255,9 @@ assert(line_comment.path == "file.txt" and line_comment.line == 2 and line_comme
 assert(line_comment.body == "Needs a test\nsecond line" and line_comment.start_line == nil, "line draft body wrong")
 assert(range_comment.start_line == 4 and range_comment.line == 5 and range_comment.start_side == "RIGHT", "range wrong")
 assert(submitted[1].event == "REQUEST_CHANGES" and submitted[1].count == 2, "review_submitted payload wrong")
+local review_url = "https://github.com/owner/repo/pull/123#pullrequestreview-500"
+assert(submitted[1].url == review_url, "review_submitted did not carry the review link")
+assert(vim.fn.getreg('"') == review_url, "the submitted review's link was not copied")
 assert(#api.pending() == 0, "a successful submission kept the drafts")
 assert(vim.api.nvim_buf_get_name(0) ~= "review-mode://review", "review buffer stayed open after submitting")
 

@@ -677,6 +677,7 @@ function M.threads(list, path)
       reactions = comment.reactions,
       viewer_did_author = comment.viewer_did_author,
       is_pending = comment.is_pending,
+      draft_id = comment.draft_id,
       is_sending = comment.is_sending,
     }
   end

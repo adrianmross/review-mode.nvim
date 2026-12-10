@@ -144,6 +144,8 @@ local function review_relpath()
   return current_relpath()
 end
 
+local nav_window
+
 local function current_file_index(path)
   path = path or review_relpath()
   if not path then
@@ -167,6 +169,14 @@ local function jump_to_path(path, line)
     -- the jump replaces the diff in its window: close it first, so its fold
     -- options go with it
     diff.close_old_view()
+  else
+    -- the jump lands in the review's file window: a special window under the
+    -- cursor (tree, panel, terminal) never gets an :edit, and a window the
+    -- user opened on purpose keeps its buffer
+    local nav = nav_window()
+    if nav and vim.api.nvim_get_current_win() ~= nav then
+      vim.api.nvim_set_current_win(nav)
+    end
   end
 
   local full_path = vim.fs.joinpath(state.root, path)
@@ -180,6 +190,7 @@ local function jump_to_path(path, line)
 
   vim.api.nvim_win_set_cursor(0, { util.clamp_line(line), 0 })
   vim.cmd("normal! zz")
+  state.nav_win = vim.api.nvim_get_current_win()
   return true
 end
 
@@ -1177,7 +1188,7 @@ end
 
 -- Readable names for which-key and :map, keyed by action
 local session_key_desc = {
-  toggle_panel = "Review: toggle thread panel",
+  toggle_panel = "Review: open the thread on this line (or toggle the panel)",
   comment_or_reply = "Review: comment (replies to a thread on the line)",
   comment = "Review: new thread on line/range",
   reply = "Review: reply to thread",
@@ -1245,9 +1256,95 @@ local function workspace_kind()
   return state.workspace or state.config.mode.workspace
 end
 
+local teardown
+
+-- A window is review file area when it holds an ordinary file buffer. The
+-- tree, the comment panel, terminals, and diff scratch windows are not, so a
+-- jump never lands an :edit inside one of them.
+local function real_file_win(win)
+  return win ~= nil
+    and vim.api.nvim_win_is_valid(win)
+    and win ~= panel.panel_win()
+    and vim.bo[vim.api.nvim_win_get_buf(win)].buftype == ""
+end
+
+-- The review's file window, where ]f/[f and thread jumps land. It is only
+-- ever a window in the workspace tab (any tab in inplace mode), so a jump
+-- from another tabpage returns to the review instead of editing there.
+function nav_window()
+  local tab = workspace_kind() == "tab" and state.workspace_tab or vim.api.nvim_get_current_tabpage()
+  if not tab or not vim.api.nvim_tabpage_is_valid(tab) then
+    state.nav_win = nil
+    return nil
+  end
+  local wins = vim.api.nvim_tabpage_list_wins(tab)
+  if state.nav_win and real_file_win(state.nav_win) and vim.tbl_contains(wins, state.nav_win) then
+    return state.nav_win
+  end
+  state.nav_win = nil
+  for _, win in ipairs(wins) do
+    if real_file_win(win) then
+      state.nav_win = win
+      return win
+    end
+  end
+  return nil
+end
+
+-- Quitting the workspace tab's last file window ends the session, so it asks
+-- first: a stray :q should not throw a review away. "Keep" aborts the quit;
+-- tree and panel windows never ask, and the prompt stays silent when another
+-- file window survives.
+local function confirm_workspace_quit()
+  if not state.active or workspace_kind() ~= "tab" or not state.config.mode.quit_confirm then
+    return
+  end
+  local tab = state.workspace_tab
+  if not tab or not vim.api.nvim_tabpage_is_valid(tab) then
+    return
+  end
+  local current = vim.api.nvim_get_current_win()
+  if not real_file_win(current) or vim.api.nvim_win_get_tabpage(current) ~= tab then
+    return
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+    if win ~= current and real_file_win(win) then
+      return
+    end
+  end
+  if
+    vim.fn.confirm(
+      "This is the review's last window: quitting ends it (drafts are kept).",
+      "&Stop the review\n&Keep reviewing",
+      2
+    ) ~= 1
+  then
+    error("Review Mode: quit cancelled")
+  end
+end
+
+-- The workspace tab is the review: its last file window quitting, or the tab
+-- itself going away, ends the session the same as :ReviewModeStop. A leftover
+-- tree or panel then cannot hold a zombie session open.
+local function maybe_stop_workspace()
+  if not state.active or workspace_kind() ~= "tab" or not state.workspace_tab then
+    return
+  end
+  if vim.api.nvim_tabpage_is_valid(state.workspace_tab) then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(state.workspace_tab)) do
+      if real_file_win(win) then
+        return
+      end
+    end
+  end
+  teardown()
+  vim.notify("Review Mode stopped")
+end
+
 local function close_workspace()
   local tab = state.workspace_tab
   state.workspace_tab = nil
+  state.nav_win = nil
   if tab and vim.api.nvim_tabpage_is_valid(tab) and #vim.api.nvim_list_tabpages() > 1 then
     pcall(vim.cmd, vim.api.nvim_tabpage_get_number(tab) .. "tabclose")
   end
@@ -1270,6 +1367,7 @@ local function focus_workspace()
     state.return_tab = vim.api.nvim_get_current_tabpage()
     vim.cmd("tabnew")
     state.workspace_tab = vim.api.nvim_get_current_tabpage()
+    state.nav_win = vim.api.nvim_get_current_win()
     return
   end
 
@@ -1580,7 +1678,7 @@ end
 -- leaves a piece behind (keys, the workspace tab, the gitsigns base, the base
 -- diff, the panel, vim.g.review_mode) or skips the "stop" subscribers (CI and
 -- diagnostics clear, trial suggestions are forgotten).
-local function teardown()
+function teardown()
   M.leave()
   clear_mode_keys()
   clear_session_keys()
@@ -2573,10 +2671,11 @@ local function post_review_comment(path, start_line, end_line, body, commit_id, 
     end
 
     api.reload_comments()
-    hooks.emit("comment_posted", { kind = "comment", path = path, line = end_line })
-    vim.notify(string.format("Submitted PR comment on %s:%d", path, end_line))
+    local url = util.html_url(created)
+    hooks.emit("comment_posted", { kind = "comment", path = path, line = end_line, url = url })
+    util.announce_posted(string.format("Submitted PR comment on %s:%d", path, end_line), url)
     if callback then
-      callback(true, nil)
+      callback(true, nil, url)
     end
   end)
 end
@@ -2730,9 +2829,10 @@ function M.submit_reply(opts, callback)
       return
     end
     api.reload_comments()
-    hooks.emit("comment_posted", { kind = "reply", thread_id = opts.thread_id })
+    local url = util.html_url(created)
+    hooks.emit("comment_posted", { kind = "reply", thread_id = opts.thread_id, url = url })
     if callback then
-      callback(true, nil)
+      callback(true, nil, url)
     end
   end)
   return true
@@ -3701,6 +3801,19 @@ function M.setup(opts)
     callback = function(args)
       diff.close_side_by_side_pair_for_window(tonumber(args.match))
     end,
+  })
+
+  vim.api.nvim_create_autocmd({ "WinClosed", "TabClosed" }, {
+    group = vim.api.nvim_create_augroup("normal_review_mode_workspace", { clear = true }),
+    callback = function()
+      -- windows and tabs are mid-teardown when these fire; count them settled
+      vim.schedule(maybe_stop_workspace)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("QuitPre", {
+    group = vim.api.nvim_create_augroup("normal_review_mode_quit", { clear = true }),
+    callback = confirm_workspace_quit,
   })
 
   vim.api.nvim_create_autocmd("User", {
