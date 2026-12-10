@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.13.12](https://github.com/adrianmross/review-mode.nvim/compare/v0.13.11...v0.13.12) (2026-12-10)
+
+
+### Features
+
+* ask before quitting the workspace's last window ends the review ([#152](https://github.com/adrianmross/review-mode.nvim/issues/152)) ([ed145a0](https://github.com/adrianmross/review-mode.nvim/commit/ed145a033be9e8886492f376e255edd6f81b5e4b))
+* import pending drafts from outside Neovim, checked against the diff ([#153](https://github.com/adrianmross/review-mode.nvim/issues/153)) ([1d296f4](https://github.com/adrianmross/review-mode.nvim/commit/1d296f4f6bf46d9d9dd337f23ded22afbbb685c2))
+* name the pull request on :ReviewMode {target} ([#142](https://github.com/adrianmross/review-mode.nvim/issues/142)) ([ff6e7da](https://github.com/adrianmross/review-mode.nvim/commit/ff6e7daa2b8bfaba73d0657ee6f4c67b1c379c58))
+* post pending comments singly, contextual keys, consistent keymap ([#148](https://github.com/adrianmross/review-mode.nvim/issues/148)) ([cbaf27b](https://github.com/adrianmross/review-mode.nvim/commit/cbaf27b3fe80dba5d5a5ea8cc74850460cfa736b))
+* route URL targets to their forge and host ([#144](https://github.com/adrianmross/review-mode.nvim/issues/144)) ([b2154d0](https://github.com/adrianmross/review-mode.nvim/commit/b2154d0249b1aecda9eb6e2d21a00e0880da4b4e))
+* safer review trees, UX polish, sqlite persistence ([#150](https://github.com/adrianmross/review-mode.nvim/issues/150)) ([ebecb1a](https://github.com/adrianmross/review-mode.nvim/commit/ebecb1aef3e537984332de102cfc9b75d460cb15))
+* show and copy the link of whatever you post ([#147](https://github.com/adrianmross/review-mode.nvim/issues/147)) ([8beee69](https://github.com/adrianmross/review-mode.nvim/commit/8beee69e5421068570cbd79be061c0fd4a32c9e1))
+
+
+### Bug Fixes
+
+* don't hang importing into a Neovim held by a prompt ([#154](https://github.com/adrianmross/review-mode.nvim/issues/154)) ([eec95b8](https://github.com/adrianmross/review-mode.nvim/commit/eec95b8ce625ccd60cfc4338561ce077b8cfd0ff))
+* edit and drop pending comments from the thread panel ([#146](https://github.com/adrianmross/review-mode.nvim/issues/146)) ([aa48c64](https://github.com/adrianmross/review-mode.nvim/commit/aa48c6493f656cb0610266b52a6b0800564d08a6))
+* keep review jumps and lifetime on the workspace's file window ([#151](https://github.com/adrianmross/review-mode.nvim/issues/151)) ([22f1226](https://github.com/adrianmross/review-mode.nvim/commit/22f12263f4ad5ac0a93b947b0f64f942158c7620))
+* merge pending drafts into an open pending review ([#149](https://github.com/adrianmross/review-mode.nvim/issues/149)) ([5602b83](https://github.com/adrianmross/review-mode.nvim/commit/5602b83225ad1c0cc12014fc079cced5e4a5700c))
+
 ## [0.13.11](https://github.com/adrianmross/review-mode.nvim/compare/v0.13.10...v0.13.11) (2026-10-05)
 
 
