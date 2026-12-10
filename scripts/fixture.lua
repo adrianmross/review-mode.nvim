@@ -1447,12 +1447,18 @@ wait_for(function()
 end, "gitsigns base was not set when review mode started")
 assert(gitsigns_bases[1].base == "origin/main", "gitsigns base was not set to the PR base")
 assert(gitsigns_bases[1].global == true, "gitsigns base was not set globally")
+-- the merge-base lookup may set the base a second time before stop, so judge
+-- the calls stop makes, not the second call overall
+local before_stop = #gitsigns_bases
 pr.stop()
 wait_for(function()
-  return #gitsigns_bases >= 2
+  return #gitsigns_bases > before_stop
 end, "gitsigns base was not restored when review mode stopped")
-assert(gitsigns_bases[2].base == nil, "gitsigns base was not reset to the index on stop")
-assert(gitsigns_bases[2].global == true, "gitsigns base reset was not global")
+-- and nothing still in flight sets it again once stopped
+vim.wait(100)
+local last = gitsigns_bases[#gitsigns_bases]
+assert(last.base == nil, "gitsigns base was not reset to the index on stop")
+assert(last.global == true, "gitsigns base reset was not global")
 pr.config().gitsigns.enabled = false
 package.loaded["gitsigns"] = nil
 package.preload["gitsigns"] = nil
