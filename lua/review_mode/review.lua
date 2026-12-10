@@ -35,6 +35,41 @@ end
 
 M.store_path = store_path
 
+-- Where the running Neovim's server address is published for this PR, so a
+-- tool outside Neovim can reach the session (nvim --server <addr>
+-- --remote-expr) instead of typing keys into it or writing the draft file.
+local function server_path()
+  local path = store_path()
+  return path and (path:gsub("%.json$", ".server"))
+end
+
+M.server_path = server_path
+
+-- remembered when written: by the stop event the session has dropped its PR
+local published
+
+local function withdraw_server()
+  if published and vim.fn.filereadable(published) == 1 and vim.fn.readfile(published)[1] == vim.v.servername then
+    vim.uv.fs_unlink(published)
+  end
+  published = nil
+end
+
+local function publish_server()
+  local path = server_path()
+  if path and vim.v.servername ~= "" and path ~= published then
+    withdraw_server()
+    vim.fn.mkdir(vim.fs.dirname(path), "p")
+    vim.fn.writefile({ vim.v.servername }, path)
+    published = path
+  end
+end
+
+-- the repo and PR may only be known once comments load, so publish on both
+hooks.on("start", publish_server)
+hooks.on("comments_loaded", publish_server)
+hooks.on("stop", withdraw_server)
+
 --- Pending drafts for the current PR, oldest first.
 -- ponytail: re-reads the file on every call (signs, panel renders); cache in
 -- memory keyed by path if that ever shows up in a profile.
@@ -106,6 +141,138 @@ function M.remove(id)
   return false
 end
 
+-- The right-side line ranges GitHub accepts comments on in a file: every hunk
+-- of the PR diff, context lines included. Read from git directly so it holds
+-- whether or not the file's hunks have loaded.
+local function commentable_ranges(path)
+  local result = vim
+    .system(require("review_mode.git").diff({ "-U3", core.diff_range(), "--", path }), { cwd = state.root, text = true })
+    :wait()
+  if result.code ~= 0 then
+    return nil, vim.trim(result.stderr or "git diff failed")
+  end
+  local ranges = {}
+  for start, count in (result.stdout or ""):gmatch("\n@@ %-[%d,]+ %+(%d+),?(%d*) @@") do
+    local first, n = tonumber(start), tonumber(count ~= "" and count or "1")
+    if n > 0 then
+      ranges[#ranges + 1] = { first, first + n - 1 }
+    end
+  end
+  return ranges
+end
+
+local function in_ranges(ranges, first, last)
+  for _, range in ipairs(ranges) do
+    if first >= range[1] and last <= range[2] then
+      return true
+    end
+  end
+  return false
+end
+
+-- The one line of `path` (at the reviewed head) containing `text`, or nil and
+-- why not. A text anchor survives the PR moving where a line number does not.
+local function find_line(path, text)
+  local file = vim.fs.joinpath(state.root, path)
+  if vim.fn.filereadable(file) ~= 1 then
+    return nil, "file not found at the reviewed head"
+  end
+  local hits = {}
+  for index, line in ipairs(vim.fn.readfile(file)) do
+    if line:find(text, 1, true) then
+      hits[#hits + 1] = index
+    end
+  end
+  if #hits ~= 1 then
+    return nil, string.format("%q matches %d lines, not exactly one", text, #hits)
+  end
+  return hits[1]
+end
+
+--- Queue several drafts at once, checking each before saving any of it:
+--- the file must be in the PR, the lines inside its diff (where GitHub accepts
+--- a comment), and, when opts.commit is given, the session must be reviewing
+--- that commit. A draft is { path, body, line | start_line+end_line |
+--- match [+ end_match] }: match is text on exactly one line, resolved at the
+--- reviewed head. opts.author marks who wrote them (shown instead of "you").
+--- Returns { accepted = { drafts }, rejected = { { draft, reason } } }, or nil
+--- and an error when nothing could be checked.
+function M.import(drafts, opts)
+  opts = opts or {}
+  if state.provider ~= "github" then
+    return nil, require("review_mode.providers").unsupported("Pending review comments")
+  end
+  if not store_path() or not state.root then
+    return nil, "no review session"
+  end
+  if opts.commit and state.head and not vim.startswith(state.head, opts.commit) then
+    return nil,
+      string.format("the session reviews %s, not %s; re-anchor the drafts", state.head:sub(1, 12), opts.commit)
+  end
+
+  local accepted, rejected, ranges_by_path = {}, {}, {}
+  for _, draft in ipairs(drafts or {}) do
+    local function reject(reason)
+      rejected[#rejected + 1] = { draft = draft, reason = reason }
+    end
+    local path, body = draft.path, util.trim(draft.body)
+    local first = tonumber(draft.start_line) or tonumber(draft.line)
+    local last = tonumber(draft.end_line) or tonumber(draft.line) or first
+    local err
+    if type(path) ~= "string" or body == "" then
+      reject("path and body are required")
+    elseif not state.files[path] then
+      reject("not a file changed in this PR")
+    else
+      if draft.match then
+        first, err = find_line(path, draft.match)
+        last = first
+        if first and draft.end_match then
+          last, err = find_line(path, draft.end_match)
+        end
+      end
+      if not first or not last then
+        reject(err or "a line, a start_line/end_line or a match is required")
+      else
+        first, last = math.min(first, last), math.max(first, last)
+        if ranges_by_path[path] == nil then
+          ranges_by_path[path] = commentable_ranges(path) or false
+        end
+        if not ranges_by_path[path] or not in_ranges(ranges_by_path[path], first, last) then
+          reject(string.format("lines %d-%d are outside the PR diff, where GitHub refuses a comment", first, last))
+        else
+          accepted[#accepted + 1] = {
+            id = tostring(vim.uv.hrtime()) .. "-" .. #accepted,
+            path = path,
+            start_line = first,
+            end_line = last,
+            side = "RIGHT",
+            body = body,
+            author = opts.author,
+            created_at = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+          }
+        end
+      end
+    end
+  end
+
+  if #accepted > 0 then
+    local all = M.list()
+    vim.list_extend(all, accepted)
+    save(all)
+    vim.notify(
+      string.format(
+        "%s added %d pending comment%s%s · <leader>rs to review",
+        opts.author or "Review Mode",
+        #accepted,
+        #accepted == 1 and "" or "s",
+        #rejected > 0 and string.format(" (%d rejected)", #rejected) or ""
+      )
+    )
+  end
+  return { accepted = accepted, rejected = rejected }
+end
+
 --- Replace a draft's body. Returns true, or false and an error.
 function M.update(id, body)
   body = util.trim(body)
@@ -169,7 +336,8 @@ function M.with_pending(comments, path)
         line = draft.end_line,
         start_line = draft.start_line ~= draft.end_line and draft.start_line or nil,
         body = draft.body,
-        user = { login = "you" },
+        user = { login = draft.author or "you" },
+        author = draft.author,
         created_at = draft.created_at,
         is_pending = true,
       }
