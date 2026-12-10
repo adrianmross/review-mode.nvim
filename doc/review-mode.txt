@@ -359,7 +359,7 @@ Every submission is confirmed first, showing the event and the number of
 comments. |:ReviewModeSubmit| does the same without the buffer.
 
 Queued comments render as pending threads in the panel and in
-|:ReviewModeThread|, persist in stdpath("state")/review-mode-reviews across
+|:ReviewModeThread|, persist in stdpath("state")/review-mode-state.db across
 restarts, and are cleared only once GitHub accepts the review; a failed
 submission keeps them. GitHub requires a review body for REQUEST_CHANGES, and
 for a COMMENT review carrying no comments.
@@ -677,9 +677,10 @@ COMMANDS                                                *review-mode-commands*
         stdpath("cache")/review-mode/worktrees/{owner}_{repo}-{clone}/pr-{number}
         ({clone} is a short hash of the local clone, so clones never share a
         tree), and opens the review in its own tabpage with a tab-local cwd.
-        The current checkout, branch and working tree are untouched. Set the
-        hooks.prepare_checkout override to create the worktree with your own
-        tool and return its path instead.
+        The current checkout, branch and working tree are untouched. Commits
+        made in the tree are pinned to refs/review-mode/local/pr-{number} so
+        they can never be orphaned. Set the hooks.prepare_checkout override to
+        create the worktree with your own tool and return its path instead.
 
                                                             *:ReviewModeInbox*
 :ReviewModeInbox [requested | mine | all]
@@ -698,11 +699,16 @@ COMMANDS                                                *review-mode-commands*
         Remove review worktrees created by |:ReviewModeCheckout|, after a
         confirmation. [pr] is a number, #number or PR URL. A worktree whose
         directory was deleted by hand is reported as prunable. Worktrees with
-        uncommitted changes or with commits on no branch, tag or remote and
-        not in the PR (a committed trial suggestion, say), and the one the
-        current session is using, are refused and listed. A dirty worktree is
-        also never updated: reviewing its PR again reuses it as it stands and
-        warns.
+        uncommitted changes, and the one the current session is using, are
+        refused and listed. Commits made in a review tree live on a detached
+        HEAD, so they are pinned to refs/review-mode/local/pr-{number}: a tree
+        whose only work is pinned commits is removable, the ref says where the
+        commits went.
+
+        A dirty worktree is never updated silently. When the PR head has
+        moved, reviewing its PR again offers the choice: keep it as-is, update
+        it keeping the work (stash + rebase --onto), or reset it to the new
+        head.
 
                                                          *:ReviewModeQuickfix*
 :ReviewModeQuickfix [unresolved|all]
@@ -969,8 +975,13 @@ hooks.prepare_checkout override decides where that worktree comes from, and
 the checkout_ready and checkout_removed events report when one is ready or
 gone.
 
-Viewed state is persisted in stdpath("state")/review-mode-state.json by
-default. Set viewed.sync = true or run :ReviewModeViewedSyncToggle to pull
+Viewed state is persisted in a sqlite database at
+stdpath("state")/review-mode-state.db by default (viewed.state_path overrides
+the base name); pending-review drafts live in the same db. The sqlite3 CLI
+must be on PATH; without it marks and drafts last only for the session. A
+review-mode-state.json from an older release is imported
+into the db on first read, then renamed .migrated. Set viewed.sync = true or
+run :ReviewModeViewedSyncToggle to pull
 GitHub's PR file viewed state at startup and push local viewed/unviewed
 toggles back to GitHub.
 
@@ -1112,20 +1123,20 @@ viewed state, the panel, diagnostics and the quickfix list are unchanged.
 :ReviewModeCopyUrl report that they are not supported in a local review
 instead of calling gh.
 
-Comments are kept on disk, at:
-
-    <git-common-dir>/review-mode/<branch>.json
-
-<git-common-dir> is `git rev-parse --git-common-dir`: the main .git, for a
-linked worktree too, so removing a worktree never deletes its comments. The
-name is the branch the head resolves to (HEAD included; another ref by its own
-name, a detached commit as detached-<sha>), percent-encoded so feat/x and
-feat_x never share a file. A store an older release kept under --git-dir is
-copied over the first time the review starts. A file that no longer parses is
-set aside as <file>.corrupt-<time>, never written over. git never tracks any
-of it. The file is indented with a stable key order so a human or an
-agent can read it. Comments load into the same normalized shape GitHub and
-GitLab comments do.
+Comments are kept as rows in the global session db
+(stdpath("state")/review-mode-state.db), keyed local:<repo common
+dir>:<branch> — outside the repo's lifecycle, so removing a worktree or a
+clone never eagerly deletes comments; rows whose repo or branch is gone are
+swept on the session's first store access. The branch part is the branch the
+head resolves to (HEAD included; another ref by its own name, a detached
+commit as detached-<sha>), so feat/x and feat_x never share a row. A store an
+older release kept as json under --git-common-dir or --git-dir is imported
+into the db the first time the review starts, then renamed .migrated. A db
+that no longer opens is set aside as <db>.corrupt-<time>, never written over.
+git never tracks any of it. Each row's document is indented with a stable
+key order so a human or an agent can read it (`sqlite3 -json store.db
+'SELECT data FROM payloads;'`). Comments load into the same normalized shape
+GitHub and GitLab comments do.
 
 :ReviewModeLocalComments opens a review-mode://local buffer with every local
 comment grouped by file: <CR> jumps, r replies, x resolves, e edits, dd
@@ -1139,7 +1150,7 @@ For agents, the whole loop works headless through |review-mode-api|:
     api.threads(opts)                         read them back
     api.reply / api.resolve                   add to, or resolve, a thread
     api.edit_comment / api.delete_comment     change or remove a comment
-    api.local_store()                         the JSON file's path
+    api.local_store()                         the "<db>::local:<repo>:<branch>" store location
 
 For example: >
     nvim --headless -u NONE -c 'lua require("review_mode").setup()' \
@@ -1304,7 +1315,8 @@ Threads and comments ~
   api.reply_conversation(body, cb)  comment on the conversation
   api.reload_conversation()   refetch it
   api.local_comment(opts, cb) create a local comment thread on disk
-  api.local_store()           the local review's comment file, or nil
+  api.local_store()           the local review's comment store
+                              ("<session db>::local:<repo>:<branch>"), or nil
 
 Rendering ~
   api.render_threads(threads, opts)  lines and marks, as the panel draws

@@ -798,8 +798,9 @@ function M.local_comment(opts, callback)
   return require("review_mode.providers.local").add_comment(opts, callback)
 end
 
---- The file a local review keeps its comments in, or nil when the session is
---- not a local one. It is stable enough to read and write from outside Neovim.
+--- Where a local review keeps its comments, or nil when the session is not a
+--- local one: "<session db path>::local:<repo common dir>:<branch>". The db
+--- is stable enough to read and write from outside Neovim.
 function M.local_store()
   return state.local_store
 end

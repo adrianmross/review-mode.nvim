@@ -41,6 +41,8 @@ events: `:help review-mode-events`, options: `:help review-mode-options`).
   project (see [GitLab](#gitlab))
 - a [Nerd Font](https://www.nerdfonts.com/) for the default comment sign; without one, set
   `comments.sign_text` to any character your font has
+- optional: `sqlite3` for persisted viewed marks (without it, marks last only
+  for the session)
 - optional: `lewis6991/gitsigns.nvim`
 - optional: `nvim-tree/nvim-tree.lua`
 - optional: `folke/snacks.nvim` or `nvim-telescope/telescope.nvim` for picker UI
@@ -382,7 +384,7 @@ the next redraw puts the marker back above it.
 Each submit is confirmed first, showing the event and how many comments go with
 it. `:ReviewModeSubmit [comment|approve|request_changes]` does the same without
 the buffer. Queued comments show as pending threads in the panel and the float,
-persist in `stdpath("state")/review-mode-reviews/` across Neovim restarts, and
+persist in `stdpath("state")/review-mode-state.db` across Neovim restarts, and
 are cleared only once GitHub accepts the review — a failed submission keeps
 them. GitHub needs a review body for `request_changes`, and for a `comment`
 review with no queued comments; approving needs neither.
@@ -707,17 +709,23 @@ formatters, treesitter and the rest of your setup work on the PR exactly as
 they do on your own code — that is the whole point of the plugin, and a PR you
 did not check out should not be a lesser review.
 
-Review worktrees are never removed for you. `:ReviewModeCheckoutClean [pr]`
-(a number, `#123` or a PR URL) removes the clean ones after a confirmation,
-reports trees whose directory was deleted by hand as prunable (`git worktree
-prune` clears them), and refuses the dirty ones, listing
-what is uncommitted in each; the worktree the current session is using is
-refused too. A tree holding commits that are on no branch, tag or remote and
-not in the PR (a trial suggestion committed there, say) counts as dirty: moving
-or removing it would orphan them. A dirty tree is also never updated: a
-second `:ReviewModeCheckout` on it reuses it as it stands and warns instead of
-moving it to the new PR head. `checkout = { cleanup = "manual" }` is the only
-cleanup mode.
+Commits made in a review tree (a trial suggestion, a fix) sit on a detached
+HEAD, so they are pinned to `refs/review-mode/local/pr-<n>` the moment they are
+seen: removing or updating the tree can never orphan them, and
+`git push <remote> refs/review-mode/local/pr-<n>:<branch>` turns them into a
+real branch later. `:ReviewModeCheckoutClean [pr]` (a number, `#123` or a PR
+URL) removes the clean trees after a confirmation — including ones whose only
+work is pinned commits, the ref says where they went — reports trees whose
+directory was deleted by hand as prunable (`git worktree prune` clears them),
+and refuses the ones with uncommitted changes, listing what is uncommitted in
+each; the worktree the current session is using is refused too.
+
+A dirty tree is never updated silently either. When a second
+`:ReviewModeCheckout` fetches a new PR head for a tree with work in it, you get
+the choice: review it as-is, update it keeping the work (uncommitted changes go
+through a stash, local commits are replayed with `git rebase --onto`), or reset
+it to the new head (uncommitted work is discarded — pinned commits survive).
+`checkout = { cleanup = "manual" }` is the only cleanup mode.
 
 If you manage worktrees with your own tool, route creation through it with the
 `prepare_checkout` override and return the path to use. The worktree it makes
@@ -1165,24 +1173,27 @@ their wording; the test suite pins those strings so a CLI change fails loudly.
 
 ### Comments on disk
 
-A local review has no forge to keep comments on, so it keeps them in a file:
+A local review has no forge to keep comments on, so it keeps them as rows in
+the global session db (`stdpath("state")/review-mode-state.db`), keyed
+`local:<repo common dir>:<branch>` — outside the repo's lifecycle, so
+`git worktree remove` (or `wt remove`) never takes a worktree's comments, and
+deleting a clone leaves its rows behind as garbage the session sweeps on
+first access (a dead clone's rows, and rows whose branch no longer exists;
+`detached-<sha>` rows keep no branch to check and stay until their repo is
+gone).
 
-```text
-<git-common-dir>/review-mode/<branch>.json
-```
+The branch part is the branch the head resolves to — `HEAD` included, so
+`:ReviewModeLocal main HEAD` keys by your branch rather than one row every
+branch shares; another ref by its own name, a detached commit as
+`detached-<sha>` — so `feat/x` and `feat_x` never share a row. Older releases
+kept the comments as json under `--git-common-dir` (and before that
+`--git-dir`, deleted with a linked worktree); the file is imported into the
+db the first time the review starts, then renamed `.migrated`. Nothing is
+ever tracked by git. A db that no longer opens is set aside as
+`<db>.corrupt-<time>` (and you are told) rather than written over.
 
-`<git-common-dir>` is what `git rev-parse --git-common-dir` answers: the main
-`.git`, for a linked worktree too, so `git worktree remove` (or `wt remove`)
-never deletes a worktree's review comments. The filename is the branch the head
-resolves to — `HEAD` included, so `:ReviewModeLocal main HEAD` keys by your
-branch rather than one "HEAD" file every branch shares; another ref by its own
-name, a detached commit as `detached-<sha>` — percent-encoded, so `feat/x` and
-`feat_x` never share a file. Older releases kept the file under `--git-dir`
-with `_` for `/`; it is copied to the new place the first time the review
-starts. Nothing is ever tracked by git. A file that no longer parses is set
-aside as `<file>.corrupt-<time>` (and you are told) rather than written over.
-
-The file is indented, with a stable key order, because it is meant to be read:
+Each row's document is indented, with a stable key order, because it is meant
+to be read (`sqlite3 -json store.db 'SELECT data FROM payloads;'`):
 
 ```json
 {
@@ -1246,7 +1257,7 @@ nvim --headless -u NONE -c 'lua require("review_mode").setup()' \
 | `api.resolve(thread_id, resolved, cb)` | resolves or unresolves one |
 | `api.edit_comment({ comment_id, body }, cb)` | replaces a body |
 | `api.delete_comment(comment_id, cb)` | removes a comment, and its thread when it was the last one |
-| `api.local_store()` | the JSON file's path, for reading or writing it directly |
+| `api.local_store()` | the comments' location, `"<session db>::local:<repo>:<branch>"`, for reading or writing it directly |
 
 Ids are the `t<n>` and `c<n>` the store shows. `author` defaults to the repo's
 `git config user.name`, and falls back to `"agent"` when git has no name set —
@@ -1441,8 +1452,13 @@ External launchers can provide `GH_REVIEW_REPO`, `GH_REVIEW_PR`,
 `GL_REVIEW_MR`, `GL_REVIEW_REPO`, `GL_REVIEW_BASE` and `GL_REVIEW_HEAD` for
 GitLab.
 
-Viewed state is persisted in `stdpath("state")/review-mode-state.json` by
-default. Set `viewed.sync = true` or run `:ReviewModeViewedSyncToggle` to pull
+Viewed state is persisted in a sqlite database at
+`stdpath("state")/review-mode-state.db` by default (`viewed.state_path`
+overrides the base name); pending-review drafts live in the same db. The
+`sqlite3` CLI must be on PATH; without it marks and drafts last only for the
+session. A `review-mode-state.json` from an older release is imported into the
+db on first read, then renamed `.migrated`. Set
+`viewed.sync = true` or run `:ReviewModeViewedSyncToggle` to pull
 GitHub's PR file viewed state at startup and push local viewed/unviewed toggles
 back to GitHub.
 

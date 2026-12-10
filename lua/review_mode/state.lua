@@ -207,7 +207,13 @@ local state = {
   pr = nil,
   base = nil,
   head = nil,
+  -- the file count the forge reports for the PR, for the stale-base check
+  forge_file_count = nil,
+  forge_count_warned = false,
   root = nil,
+  -- the changed-file maps finished loading; the stale-base check needs it
+  -- before file_order means anything
+  files_loaded = false,
   files = {},
   -- per renamed (or copied) path, the path it had at the base
   renames = {},
@@ -242,6 +248,8 @@ local state = {
   hunk_viewed = {},
   viewed_sync_queue = {},
   viewed_store = nil,
+  -- the session's pending-review drafts, loaded on first list() (review.lua)
+  review_drafts = nil,
   dir_totals = nil,
   viewed_loading = false,
   viewed_sync_loading = false,
@@ -545,6 +553,8 @@ function M.reset_changed_data()
   state.renames = {}
   state.file_stats = {}
   state.file_order = {}
+  state.files_loaded = false
+  state.forge_count_warned = false
   state.file_index = {}
   state.dirs = {}
   state.hunks = {}
@@ -574,6 +584,7 @@ function M.reset_review_data()
   state.viewed = {}
   state.hunk_viewed = {}
   state.viewed_sync_queue = {}
+  state.review_drafts = nil
   state.viewed_loading = false
   state.viewed_sync_loading = false
   state.viewed_sync_pending = false

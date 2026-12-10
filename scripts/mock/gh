@@ -45,7 +45,12 @@ case "$1 $2" in
       head="${REVIEW_MODE_HEAD_OID:-$(git -C "${REVIEW_MODE_PR_REPO_DIR:-.}" rev-parse -q --verify refs/pull/123/head || echo abc123)}"
       printf '{"number":123,"headRefOid":"%s","baseRefName":"main","url":"%s"}\n' "$head" "${REVIEW_MODE_PR_URL:-https://github.com/owner/repo/pull/123}"
     else
-      printf '{"baseRefName":"main","headRefOid":"abc123","number":123}\n'
+      # a fixture can name the PR's file count to exercise the stale-base check
+      if [[ -n "${REVIEW_MODE_CHANGED_FILES:-}" ]]; then
+        printf '{"baseRefName":"main","headRefOid":"abc123","number":123,"changedFiles":%s}\n' "$REVIEW_MODE_CHANGED_FILES"
+      else
+        printf '{"baseRefName":"main","headRefOid":"abc123","number":123}\n'
+      fi
     fi
     ;;
   # review inbox: one call, CI state included

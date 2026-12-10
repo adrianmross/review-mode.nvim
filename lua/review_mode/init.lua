@@ -109,7 +109,7 @@ local function pr_view_args()
 
   vim.list_extend(args, {
     "--json",
-    "baseRefName,headRefOid,number",
+    "baseRefName,headRefOid,number,changedFiles",
   })
   return args
 end
@@ -180,10 +180,12 @@ local function jump_to_path(path, line)
   end
 
   local full_path = vim.fs.joinpath(state.root, path)
+  -- silent: the '"path" N lines' echo wraps past cmdheight=1 into a hit-enter
+  -- prompt on every jump
   if vim.uv.fs_stat(full_path) then
-    vim.cmd.edit(vim.fn.fnameescape(full_path))
+    vim.cmd("silent edit " .. vim.fn.fnameescape(full_path))
   else
-    vim.cmd.edit(vim.fn.fnameescape(path))
+    vim.cmd("silent edit " .. vim.fn.fnameescape(path))
   end
 
   vim.api.nvim_win_set_cursor(0, { util.clamp_line(line), 0 })
@@ -494,6 +496,7 @@ local function parse_changed_files(output)
       dir = vim.fs.dirname(dir)
     end
   end
+  state.files_loaded = true
 end
 
 local function parse_numstat_count(value)
@@ -509,6 +512,8 @@ local function parse_changed_file_stats(output)
     state.file_stats[entry.path] = {
       additions = parse_numstat_count(entry.additions),
       deletions = parse_numstat_count(entry.deletions),
+      -- numstat prints "-" for files it cannot diff
+      binary = entry.additions == "-",
     }
   end
 end
@@ -1103,7 +1108,13 @@ local function open_initial_change()
     return
   end
 
-  local first_path = state.file_order[1]
+  local first_path
+  for _, path in ipairs(state.file_order) do
+    if not (state.file_stats[path] or {}).binary then
+      first_path = path
+      break
+    end
+  end
   if first_path then
     jump_to_path(first_path, first_hunk_line(first_path))
     maybe_with_hunks(first_path, function(hunks)
@@ -1389,7 +1400,13 @@ local function jump_changed_file(delta)
   end
 
   local index = current_file_index() or (delta > 0 and 0 or 1)
-  local next_index = ((index - 1 + delta) % #state.file_order) + 1
+  local next_index = index
+  for _ = 1, #state.file_order do
+    next_index = ((next_index - 1 + delta) % #state.file_order) + 1
+    if not (state.file_stats[state.file_order[next_index]] or {}).binary then
+      break
+    end
+  end
   local path = state.file_order[next_index]
   jump_to_path(path, first_hunk_line(path))
   prefetch_focused_path(path)
@@ -1544,6 +1561,30 @@ local function reset_gitsigns_base()
   end)
 end
 
+-- The forge's file count names the PR's own base: a disagreement means the
+-- checkout's base ref has moved on since it was fetched. Runs once both
+-- inputs exist — the file map and the PR's metadata land on different async
+-- paths, so each arrival site calls it.
+local function warn_stale_base()
+  if
+    not state.files_loaded
+    or not state.forge_file_count
+    or state.forge_count_warned
+    or #state.file_order == state.forge_file_count
+  then
+    return
+  end
+  state.forge_count_warned = true
+  vim.notify(
+    string.format(
+      "Review Mode: %d files differ locally but the PR reports %d — the base ref may be stale (git fetch?)",
+      #state.file_order,
+      state.forge_file_count
+    ),
+    vim.log.levels.WARN
+  )
+end
+
 local function load_review_async(generation, opts)
   opts = opts or {}
   -- before the maps, not after: the name list makes files changed ahead of the
@@ -1570,12 +1611,19 @@ local function load_review_async(generation, opts)
       open_initial_change()
     end
 
+    -- a local review's base is a merge-base sha: show enough of it to read
+    local base = state.base or "?"
+    if #base >= 40 and base:match("^%x+$") then
+      base = base:sub(1, 10)
+    end
+    warn_stale_base()
+
     vim.notify(
       string.format(
         "Review Mode: %s#%s against %s (%d files)",
         state.repo or "repo",
         state.pr or "?",
-        state.base or "?",
+        base,
         #state.file_order
       )
     )
@@ -1646,11 +1694,13 @@ function teardown()
   state.pr = nil
   state.base = nil
   state.base_ref = nil
+  state.forge_file_count = nil
   state.head = nil
   state.head_ref = nil
   state.local_store = nil
   state.head_log_path = nil
   state.head_log_stamp = nil
+  viewed_state.flush()
   core.reset_review_data()
   diff.close_old_view()
   panel.close_panel({ confirm = false })
@@ -1798,7 +1848,12 @@ function M.start(opts)
         and providers.is_no_pr(err)
       then
         local branch = util.system({ "git", "branch", "--show-current" }, { cwd = failed_root }) or "this branch"
-        vim.notify(string.format('Review Mode: no PR for "%s", reviewing it locally', branch))
+        vim.notify(
+          string.format(
+            'Review Mode: no PR for "%s", reviewing it locally (:ReviewModeLocal @{u} diffs your upstream)',
+            branch
+          )
+        )
         -- deferred: restarting from inside start's own callback re-enters it
         vim.schedule(function()
           M.review_local({})
@@ -1817,6 +1872,8 @@ function M.start(opts)
       or tostring(meta.number or util.env_value("GH_REVIEW_PR") or "")
     state.base = state.base or meta.baseRefName or "main"
     state.head = state.external_provider and meta.headRefOid or state.head or meta.headRefOid
+    state.forge_file_count = meta.changedFiles
+    warn_stale_base()
     state.metadata_loaded = true
     if state.provider == "github" then
       github.remember_branch(root)
@@ -2154,7 +2211,7 @@ function M.set_viewed(path, viewed)
 
   viewed = viewed ~= false
   viewed_state.set_viewed_path(path, viewed)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, viewed)
   schedule_comments_ui_refresh()
   return true
@@ -2178,7 +2235,7 @@ function M.toggle_viewed(path)
 
   local viewed = not state.viewed[path]
   viewed_state.set_viewed_path(path, viewed)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, viewed)
   schedule_comments_ui_refresh()
   vim.notify((viewed and "Marked viewed: " or "Marked unviewed: ") .. path, vim.log.levels.INFO)
@@ -2202,7 +2259,7 @@ function M.mark_viewed(path, opts)
   end
 
   viewed_state.set_viewed_path(path, true)
-  viewed_state.persist_viewed_state()
+  viewed_state.persist_viewed_path(path)
   viewed_state.sync_viewed_path_to_github_async(path, true)
   schedule_comments_ui_refresh()
   if not opts.silent then

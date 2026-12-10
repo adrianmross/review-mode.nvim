@@ -111,6 +111,8 @@ function M.mr_meta_async(generation, callback)
       number = mr_json.iid,
       baseRefName = mr_json.target_branch,
       headRefOid = mr_json.diff_refs and mr_json.diff_refs.head_sha or mr_json.sha,
+      -- "1000+" means the true count is unknown: no stale-base check then
+      changedFiles = tonumber((tostring(mr_json.changes_count or "")):match("^(%d+)$")),
     }, nil)
   end)
 end

@@ -105,7 +105,7 @@ local function render()
   if win and vim.api.nvim_win_is_valid(win) then
     local store = api.local_store()
     vim.wo[win].winbar =
-      string.format("Local comments (%d)%s  │  %s", total, store and ("  " .. vim.fs.basename(store)) or "", hint)
+      string.format("Local comments (%d)%s  │  %s", total, store and ("  " .. store:match("([^:]*)$")) or "", hint)
   end
 end
 

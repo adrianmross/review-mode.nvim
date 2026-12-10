@@ -94,6 +94,8 @@ function M.check()
     )
   end
 
+  executable("sqlite3", "warn", "viewed marks persist across sessions without it")
+
   if pcall(require, "gitsigns") then
     call("ok", "optional gitsigns.nvim integration available")
   else

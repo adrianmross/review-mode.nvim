@@ -145,20 +145,20 @@ local function notification_count(needle)
 end
 
 local function viewed_sync_queue_count()
-  local path = vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-state.json")
-  local ok, lines = pcall(vim.fn.readfile, path)
-  if not ok or #lines == 0 then
+  -- read from disk, not state, so the count is the persisted queue itself
+  local path = vim.fs.joinpath(vim.fn.stdpath("state"), "review-mode-state.db")
+  if not vim.uv.fs_stat(path) then
     return 0
   end
-
-  local decoded = vim.json.decode(table.concat(lines, "\n"))
-  local count = 0
-  for _, entry in pairs(decoded or {}) do
-    for _ in pairs(entry.sync_queue or {}) do
-      count = count + 1
-    end
-  end
-  return count
+  local out = vim.fn.system({
+    "sqlite3",
+    "-batch",
+    "-cmd",
+    ".timeout 5000",
+    path,
+    "SELECT count(*) FROM marks WHERE kind = 'queue';",
+  })
+  return tonumber(vim.trim(out)) or 0
 end
 
 local pr = require("review_mode")
