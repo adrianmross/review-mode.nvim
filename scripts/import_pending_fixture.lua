@@ -133,6 +133,56 @@ assert(
   "a missing session was not reported: " .. ran.stderr
 )
 
+-- a Neovim held by a prompt does not hang the script: it gives up (exit 3), and
+-- the request it queued, answered once Neovim is free, imports nothing
+local before = #api.pending()
+local busy_done
+vim.fn.writefile({ vim.json.encode({ drafts = { { path = "file.txt", line = 2, body = "late" } } }) }, input)
+vim.system(
+  { os.getenv("REVIEW_MODE_PLUGIN_ROOT") .. "/bin/review-mode-pending", session.repo, tostring(session.pr), input },
+  {
+    text = true,
+    env = {
+      XDG_STATE_HOME = vim.fs.dirname(state_dir),
+      NVIM_APPNAME = vim.fs.basename(state_dir),
+      REVIEW_MODE_PENDING_TIMEOUT = "1",
+    },
+  },
+  function(out)
+    busy_done = out
+  end
+)
+-- what a hit-enter prompt does to --server callers: nothing is answered
+vim.uv.sleep(2500)
+wait_for(function()
+  return busy_done ~= nil
+end, "the script did not give up on a busy Neovim")
+assert(
+  busy_done.code == 3 and busy_done.stderr:find("waiting on a prompt", 1, true),
+  "no timeout: " .. busy_done.stderr
+)
+vim.wait(500)
+assert(#api.pending() == before, "a request the script gave up on still imported drafts")
+assert(
+  vim.json.decode(api.import_pending_file(input, os.time() - 1)).error:find("stopped waiting", 1, true),
+  "a request past its deadline was not refused"
+)
+
+-- the start notice fits the command line, giving up the base first
+local plugin = require("review_mode")
+local wide = plugin.start_notice(200)
+assert(wide:find(" against ", 1, true), "a wide line lost the base: " .. wide)
+local narrow = plugin.start_notice(#wide - 1)
+assert(
+  not narrow:find(" against ", 1, true) and narrow:find(session.repo, 1, true),
+  "the base was not dropped first: " .. narrow
+)
+local tiny = plugin.start_notice(30)
+assert(
+  tiny:find("^Review Mode: #") and vim.fn.strdisplaywidth(tiny) <= 30,
+  "the shortest notice is still too wide: " .. tiny
+)
+
 -- stopping withdraws the address
 pr.stop()
 assert(vim.fn.filereadable(server_file) == 0, "the server address outlived the session")

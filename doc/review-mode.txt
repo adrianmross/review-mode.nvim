@@ -395,7 +395,11 @@ must be in the PR and the lines inside its diff, context included, which is
 where GitHub accepts a comment. When "commit" is given and the session reviews
 another commit, the whole import is refused. The script prints
 { accepted, rejected } with a reason for each rejection, and exits 1 if any
-draft was rejected, 2 when no session is running for the PR.
+draft was rejected, 2 when no session is running for the PR, and 3 when Neovim
+does not answer within REVIEW_MODE_PENDING_TIMEOUT seconds (default 10): a
+hit-enter prompt or a question holds every --server caller until it is
+answered. The request carries that deadline, so one answered after the script
+gave up imports nothing.
 
 Imported drafts show their author instead of "you", and the session announces
 them: "devin added 6 pending comments · <leader>rs to review".

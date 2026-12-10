@@ -672,7 +672,13 @@ end
 --- import_pending for a tool outside Neovim: reads a JSON file
 --- { drafts = [...], author?, commit? } and returns the result as JSON
 --- ({ accepted, rejected } or { error }), for nvim --server --remote-expr.
-function M.import_pending_file(path)
+--- `deadline` (unix seconds) refuses a request that ran after its caller gave up.
+function M.import_pending_file(path, deadline)
+  -- the caller gave up waiting (a prompt held this Neovim) and said so: a late
+  -- import would land drafts it reported as not imported
+  if deadline and os.time() > deadline then
+    return vim.json.encode({ error = "arrived after the caller stopped waiting; nothing imported" })
+  end
   local ok, input = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), "\n"))
   if not ok or type(input) ~= "table" or type(input.drafts) ~= "table" then
     return vim.json.encode({ error = "expected a JSON object with a drafts list: " .. tostring(path) })
