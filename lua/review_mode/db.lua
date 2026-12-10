@@ -214,6 +214,9 @@ end
 -- collapse to nothing more than their SQL, not their order being lost.
 local write_queues = {}
 local write_running = {}
+-- set when an async write's salvage rebuilt the db; the next ensure caller
+-- consumes it so it can seed the empty db once
+local recreated_pending = {}
 
 local function pump(path)
   local queue = write_queues[path]
@@ -225,7 +228,14 @@ local function pump(path)
   util.system_async({ "sqlite3", "-batch", "-cmd", BUSY, path, sql }, { raw = true }, function(_, err)
     write_running[path] = false
     if err then
-      vim.notify("Review Mode store: " .. tostring(err), vim.log.levels.WARN)
+      -- an unreadable db gets the same aside+rebuild as a sync call; replay
+      -- this write so the queue's order (and content) is preserved
+      if reopenable_error(err) and salvage(path) then
+        recreated_pending[path] = true
+        table.insert(queue, 1, sql)
+      else
+        vim.notify("Review Mode store: " .. tostring(err), vim.log.levels.WARN)
+      end
     end
     pump(path)
   end)
@@ -236,6 +246,22 @@ function M.enqueue(path, sql)
   write_queues[path] = write_queues[path] or {}
   table.insert(write_queues[path], sql)
   pump(path)
+end
+
+--- Block until the db's write queue is empty — teardown and fixture
+--- boundaries, where the next reader must not outrun a write in flight.
+function M.drain(path, timeout)
+  return vim.wait(timeout or 5000, function()
+    return not write_running[path] and #(write_queues[path] or {}) == 0
+  end, 50)
+end
+
+--- True once if an async write's salvage rebuilt the db since the caller last
+--- asked — the signal to seed the empty db from memory.
+function M.pop_recreated(path)
+  local pending = recreated_pending[path]
+  recreated_pending[path] = nil
+  return pending
 end
 
 -- Payloads --------------------------------------------------------------------

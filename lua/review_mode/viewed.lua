@@ -73,6 +73,10 @@ local function ensure_db()
   if not ok then
     return false
   end
+  if not recreated then
+    -- an async write may have rebuilt the db since ensure last vouched for it
+    recreated = db.pop_recreated((db.store_paths()))
+  end
   local db_path, legacy_path = db.store_paths()
   if legacy_migrated ~= db_path then
     migrate_legacy(db_path, legacy_path)
@@ -184,6 +188,12 @@ function M.persist_viewed_path(path)
     stmts[#stmts + 1] = string.format("INSERT OR REPLACE INTO hunk_marks VALUES (%s, %s, %s);", k, p, db.esc(hunk_key))
   end
   persist(stmts)
+end
+
+--- Wait for the session store's write queue to drain. A stop→start that
+--- outruns the async writes would read the store before the last marks land.
+function M.flush()
+  db.drain((db.store_paths()))
 end
 
 --- The whole entry: for bulk changes (mark-all, a moved head clearing marks)

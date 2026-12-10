@@ -1164,24 +1164,24 @@ their wording; the test suite pins those strings so a CLI change fails loudly.
 
 ### Comments on disk
 
-A local review has no forge to keep comments on, so it keeps them in a sqlite
-database:
+A local review has no forge to keep comments on, so it keeps them as rows in
+the global session db (`stdpath("state")/review-mode-state.db`), keyed
+`local:<repo common dir>:<branch>` — outside the repo's lifecycle, so
+`git worktree remove` (or `wt remove`) never takes a worktree's comments, and
+deleting a clone leaves its rows behind as garbage the session sweeps on
+first access (a dead clone's rows, and rows whose branch no longer exists;
+`detached-<sha>` rows keep no branch to check and stay until their repo is
+gone).
 
-```text
-<git-common-dir>/review-mode/store.db    (one row per branch)
-```
-
-`<git-common-dir>` is what `git rev-parse --git-common-dir` answers: the main
-`.git`, for a linked worktree too, so `git worktree remove` (or `wt remove`)
-never deletes a worktree's review comments. Rows are keyed by the branch the
-head resolves to — `HEAD` included, so `:ReviewModeLocal main HEAD` keys by
-your branch rather than one row every branch shares; another ref by its own
-name, a detached commit as `detached-<sha>` — so `feat/x` and `feat_x` never
-share a row. Older releases kept the comments as json under `--git-common-dir`
-(and before that `--git-dir`, deleted with a linked worktree); the file is
-imported into the db the first time the review starts, then renamed
-`.migrated`. Nothing is ever tracked by git. A db that no longer opens is set
-aside as `<db>.corrupt-<time>` (and you are told) rather than written over.
+The branch part is the branch the head resolves to — `HEAD` included, so
+`:ReviewModeLocal main HEAD` keys by your branch rather than one row every
+branch shares; another ref by its own name, a detached commit as
+`detached-<sha>` — so `feat/x` and `feat_x` never share a row. Older releases
+kept the comments as json under `--git-common-dir` (and before that
+`--git-dir`, deleted with a linked worktree); the file is imported into the
+db the first time the review starts, then renamed `.migrated`. Nothing is
+ever tracked by git. A db that no longer opens is set aside as
+`<db>.corrupt-<time>` (and you are told) rather than written over.
 
 Each row's document is indented, with a stable key order, because it is meant
 to be read (`sqlite3 -json store.db 'SELECT data FROM payloads;'`):
@@ -1248,7 +1248,7 @@ nvim --headless -u NONE -c 'lua require("review_mode").setup()' \
 | `api.resolve(thread_id, resolved, cb)` | resolves or unresolves one |
 | `api.edit_comment({ comment_id, body }, cb)` | replaces a body |
 | `api.delete_comment(comment_id, cb)` | removes a comment, and its thread when it was the last one |
-| `api.local_store()` | the comments' location, `"<sqlite db>::<branch key>"`, for reading or writing it directly |
+| `api.local_store()` | the comments' location, `"<session db>::local:<repo>:<branch>"`, for reading or writing it directly |
 
 Ids are the `t<n>` and `c<n>` the store shows. `author` defaults to the repo's
 `git config user.name`, and falls back to `"agent"` when git has no name set —

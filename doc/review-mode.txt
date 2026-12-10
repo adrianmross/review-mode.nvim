@@ -1062,21 +1062,20 @@ viewed state, the panel, diagnostics and the quickfix list are unchanged.
 :ReviewModeCopyUrl report that they are not supported in a local review
 instead of calling gh.
 
-Comments are kept in a sqlite database, at:
-
-    <git-common-dir>/review-mode/store.db    (one row per branch)
-
-<git-common-dir> is `git rev-parse --git-common-dir`: the main .git, for a
-linked worktree too, so removing a worktree never deletes its comments. Rows
-are keyed by the branch the head resolves to (HEAD included; another ref by
-its own name, a detached commit as detached-<sha>), so feat/x and feat_x never
-share a row. A store an older release kept as json under --git-common-dir or
---git-dir is imported into the db the first time the review starts, then
-renamed .migrated. A db that no longer opens is set aside as
-<db>.corrupt-<time>, never written over. git never tracks any of it. Each
-row's document is indented with a stable key order so a human or an agent can
-read it (`sqlite3 -json store.db 'SELECT data FROM payloads;'`). Comments load
-into the same normalized shape GitHub and GitLab comments do.
+Comments are kept as rows in the global session db
+(stdpath("state")/review-mode-state.db), keyed local:<repo common
+dir>:<branch> — outside the repo's lifecycle, so removing a worktree or a
+clone never eagerly deletes comments; rows whose repo or branch is gone are
+swept on the session's first store access. The branch part is the branch the
+head resolves to (HEAD included; another ref by its own name, a detached
+commit as detached-<sha>), so feat/x and feat_x never share a row. A store an
+older release kept as json under --git-common-dir or --git-dir is imported
+into the db the first time the review starts, then renamed .migrated. A db
+that no longer opens is set aside as <db>.corrupt-<time>, never written over.
+git never tracks any of it. Each row's document is indented with a stable
+key order so a human or an agent can read it (`sqlite3 -json store.db
+'SELECT data FROM payloads;'`). Comments load into the same normalized shape
+GitHub and GitLab comments do.
 
 :ReviewModeLocalComments opens a review-mode://local buffer with every local
 comment grouped by file: <CR> jumps, r replies, R resolves, e edits, dd
@@ -1090,7 +1089,7 @@ For agents, the whole loop works headless through |review-mode-api|:
     api.threads(opts)                         read them back
     api.reply / api.resolve                   add to, or resolve, a thread
     api.edit_comment / api.delete_comment     change or remove a comment
-    api.local_store()                         the "<db>::<key>" store location
+    api.local_store()                         the "<db>::local:<repo>:<branch>" store location
 
 For example: >
     nvim --headless -u NONE -c 'lua require("review_mode").setup()' \
@@ -1256,7 +1255,7 @@ Threads and comments ~
   api.reload_conversation()   refetch it
   api.local_comment(opts, cb) create a local comment thread on disk
   api.local_store()           the local review's comment store
-                              ("<sqlite db path>::<branch key>"), or nil
+                              ("<session db>::local:<repo>:<branch>"), or nil
 
 Rendering ~
   api.render_threads(threads, opts)  lines and marks, as the panel draws

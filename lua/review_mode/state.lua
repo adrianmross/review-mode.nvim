@@ -208,7 +208,11 @@ local state = {
   head = nil,
   -- the file count the forge reports for the PR, for the stale-base check
   forge_file_count = nil,
+  forge_count_warned = false,
   root = nil,
+  -- the changed-file maps finished loading; the stale-base check needs it
+  -- before file_order means anything
+  files_loaded = false,
   files = {},
   -- per renamed (or copied) path, the path it had at the base
   renames = {},
@@ -547,6 +551,8 @@ function M.reset_changed_data()
   state.renames = {}
   state.file_stats = {}
   state.file_order = {}
+  state.files_loaded = false
+  state.forge_count_warned = false
   state.file_index = {}
   state.dirs = {}
   state.hunks = {}

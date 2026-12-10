@@ -730,8 +730,8 @@ function M.local_comment(opts, callback)
 end
 
 --- Where a local review keeps its comments, or nil when the session is not a
---- local one: "<sqlite db path>::<branch key>". The db is stable enough to
---- read and write from outside Neovim.
+--- local one: "<session db path>::local:<repo common dir>:<branch>". The db
+--- is stable enough to read and write from outside Neovim.
 function M.local_store()
   return state.local_store
 end

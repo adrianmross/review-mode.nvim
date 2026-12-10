@@ -79,10 +79,15 @@ local dotted = assert(local_provider.resolve({ "main...feature" }, cwd), "three-
 assert(dotted.head_ref == "feature", "main...feature was not split into base and head")
 assert(not local_provider.resolve({ "no-such-ref" }, cwd), "an unknown base should fail rather than guess")
 
--- The store lives under --git-common-dir, keyed by branch, so removing a linked
--- worktree (git worktree remove, wt remove) never takes its comments with it.
+-- The store is the global session db, one row per (repo, branch): outside the
+-- repo's lifecycle, so removing a worktree — or the repo — never eagerly
+-- deletes comments. The row key embeds the repo's common dir for the sweep.
 local main_store = assert(local_provider.store_for(cwd, "feature"), "no store for the main checkout")
-assert(main_store:find("/.git/review-mode/store.db::feature", 1, true), "main store wrong: " .. main_store)
+local main_db, main_key = main_store:match("^(.+)::(.*)$")
+assert(main_db:find("review%-mode%-state%.db$"), "main store is not the session db: " .. main_store)
+-- the same normalization git_path applies to --git-common-dir's answer
+local main_common = vim.fs.normalize(vim.fs.joinpath(cwd, git({ "rev-parse", "--git-common-dir" }, cwd)))
+assert(main_key == "local:" .. main_common .. ":feature", "main store key wrong: " .. main_key)
 assert(
   local_provider.store_for(cwd, "feat/x") ~= local_provider.store_for(cwd, "feat_x"),
   "feat/x and feat_x share a comment store"
@@ -93,14 +98,12 @@ git({ "worktree", "add", "-q", "-b", "wt/branch", linked, "feature" })
 local linked_git_dir = git({ "rev-parse", "--absolute-git-dir" }, linked)
 assert(linked_git_dir:find("/worktrees/", 1, true), "not a linked worktree: " .. linked_git_dir)
 local linked_store = assert(local_provider.store_for(linked, "wt/branch"), "no store for the linked worktree")
-assert(not linked_store:find("/worktrees/", 1, true), "linked worktree store is inside its own git dir")
-local function git_dir_of(store)
-  local path = store:match("^(.-)::")
-  return vim.uv.fs_realpath(vim.fs.dirname(vim.fs.dirname(path)))
-end
+-- same db, same repo identity; only the branch changes
+local linked_db, linked_key = linked_store:match("^(.+)::(.*)$")
+assert(linked_db == main_db, "a linked worktree uses a different db: " .. linked_store)
 assert(
-  git_dir_of(linked_store) == git_dir_of(main_store),
-  "linked worktree store is not in the common git dir: " .. linked_store
+  linked_key == "local:" .. main_common .. ":wt/branch",
+  "linked worktree key is not the common dir's: " .. linked_key
 )
 
 -- an old store (under the worktree's own git dir, "_" for "/") is carried over
@@ -112,32 +115,12 @@ vim.fn.writefile(
 )
 local migrated = assert(local_provider.resolve({}, linked), "resolve in the linked worktree failed")
 assert(migrated.pr == "wt/branch", "the store key is not the linked worktree's branch: " .. tostring(migrated.pr))
-assert(migrated.local_store == linked_store, "resolve did not use the common-dir store")
--- the json doc is a row in the linked worktree's store.db now
-local legacy_db, legacy_row = linked_store:match("^(.-)::(.*)$")
-local rows_out = vim.fn.system({
-  "sqlite3",
-  "-batch",
-  "-json",
-  legacy_db,
-  string.format("SELECT data FROM payloads WHERE review_key = '%s' AND kind = 'local';", legacy_row),
-})
-assert(vim.v.shell_error == 0, "could not read the migrated store: " .. rows_out)
-local rows = vim.trim(rows_out) == "" and {} or vim.json.decode(rows_out)
-assert(#rows == 1, "the old store was not migrated into " .. legacy_db)
-assert(
-  vim.deep_equal(vim.json.decode(rows[1].data), vim.json.decode(read(legacy .. ".migrated"))),
-  "the migrated store lost content"
-)
+assert(migrated.local_store == linked_store, "resolve did not use the session store")
 
--- `main HEAD` keys by the branch HEAD is on, not "HEAD" shared by every branch
-local by_head = assert(local_provider.resolve({ "main", "HEAD" }, linked), "resolve main HEAD failed")
-assert(by_head.pr == "wt/branch", "HEAD was not resolved to its branch: " .. tostring(by_head.pr))
-
--- The comment doc is a row of the repo's store.db ("<db>::<branch>"); read it
--- the way an outside process would.
+-- The comment doc is a row of the session db ("<db>::local:<repo>:<branch>");
+-- read it the way an outside process would.
 local function payload(store)
-  local db_path, row_key = store:match("^(.-)::(.*)$")
+  local db_path, row_key = store:match("^(.+)::(.*)$")
   local out = vim.fn.system({
     "sqlite3",
     "-batch",
@@ -152,10 +135,50 @@ local function payload(store)
   local rows = vim.trim(out) == "" and {} or vim.json.decode(out)
   return rows[1] and rows[1].data
 end
+local function local_keys()
+  local out = vim.fn.system({
+    "sqlite3",
+    "-batch",
+    "-cmd",
+    ".timeout 5000",
+    main_db,
+    "SELECT review_key FROM payloads WHERE kind = 'local';",
+  })
+  assert(vim.v.shell_error == 0, "could not list local rows: " .. out)
+  return out
+end
+
+local migrated_doc = assert(payload(linked_store), "the old store was not migrated into " .. main_db)
+assert(
+  vim.deep_equal(vim.json.decode(migrated_doc), vim.json.decode(read(legacy .. ".migrated"))),
+  "the migrated store lost content"
+)
+
+-- `main HEAD` keys by the branch HEAD is on, not "HEAD" shared by every branch
+local by_head = assert(local_provider.resolve({ "main", "HEAD" }, linked), "resolve main HEAD failed")
+assert(by_head.pr == "wt/branch", "HEAD was not resolved to its branch: " .. tostring(by_head.pr))
 
 git({ "worktree", "remove", "--force", linked })
 assert(payload(linked_store), "removing the worktree deleted its local comments")
 git({ "branch", "-D", "wt/branch" })
+
+-- Seed stale rows for the sweep: a dead clone's, a dead branch's, and a
+-- detached-<sha> row that has no branch to check and must stay. The session's
+-- first store access collects them — including the worktree branch just
+-- removed.
+vim.fn.system({
+  "sqlite3",
+  main_db,
+  string.format(
+    "INSERT INTO payloads VALUES"
+      .. " ('local:/definitely/gone/.git:ghost', 'local', '{}'),"
+      .. " ('local:%s:gone/branch', 'local', '{}'),"
+      .. " ('local:%s:detached-deadbeef', 'local', '{}');",
+    main_common,
+    main_common
+  ),
+})
+assert(vim.v.shell_error == 0, "could not seed stale rows")
 
 -- A local review of the working tree ---------------------------------------------
 
@@ -163,6 +186,13 @@ pr.review_local({})
 wait_for(function()
   return api.is_active() and api.is_changed_file("file.txt")
 end, "local review did not load its changed files")
+
+-- the first store access of the session swept the seeded garbage
+api.reload_comments()
+assert(not local_keys():find("ghost", 1, true), "a dead clone's rows were not collected")
+assert(not local_keys():find("gone/branch", 1, true), "a dead branch's rows were not collected")
+assert(not local_keys():find("wt/branch", 1, true), "the removed worktree's rows were not collected")
+assert(local_keys():find("detached-deadbeef", 1, true), "a detached row was collected too eagerly")
 
 local session = assert(api.session(), "no session after review_local")
 assert(session.provider == "local", "session did not report the local provider")
@@ -199,7 +229,9 @@ assert(worktree_diff:find("worktree only", 1, true), "an uncommitted edit was le
 
 local store = assert(api.local_store(), "no local comment store on the session")
 assert(store == main_store, "session store is not the one store_for computes")
-vim.fn.delete((store:match("^(.-)::")))
+for _, suffix in ipairs({ "", "-wal", "-shm" }) do
+  vim.fn.delete(main_db .. suffix)
+end
 api.reload_comments()
 assert(api.comment_count("file.txt") == 0, "a fresh store should hold no comments")
 
@@ -371,7 +403,6 @@ require("review_mode.panel").composer_cancel()
 -- a store that no longer parses is set aside, never treated as empty and
 -- written over by the next comment
 local corrupt_text = '{"version":1,"threads":[ half written'
-local main_db = main_store:match("^(.-)::")
 vim.fn.writefile({ corrupt_text }, main_db)
 run(api.local_comment, { path = "file.txt", line = 2, body = "after the damage" })
 local aside = vim.fn.glob(main_db .. ".corrupt-*", false, true)

@@ -104,12 +104,8 @@ local function render()
   -- the buffer's own window, never whichever window happens to be current
   if win and vim.api.nvim_win_is_valid(win) then
     local store = api.local_store()
-    vim.wo[win].winbar = string.format(
-      "Local comments (%d)%s  │  %s",
-      total,
-      store and ("  " .. (store:match("::(.*)$") or vim.fs.basename(store))) or "",
-      hint
-    )
+    vim.wo[win].winbar =
+      string.format("Local comments (%d)%s  │  %s", total, store and ("  " .. store:match("([^:]*)$")) or "", hint)
   end
 end
 

@@ -485,6 +485,7 @@ local function parse_changed_files(output)
       dir = vim.fs.dirname(dir)
     end
   end
+  state.files_loaded = true
 end
 
 local function parse_numstat_count(value)
@@ -1462,6 +1463,30 @@ local function reset_gitsigns_base()
   end)
 end
 
+-- The forge's file count names the PR's own base: a disagreement means the
+-- checkout's base ref has moved on since it was fetched. Runs once both
+-- inputs exist — the file map and the PR's metadata land on different async
+-- paths, so each arrival site calls it.
+local function warn_stale_base()
+  if
+    not state.files_loaded
+    or not state.forge_file_count
+    or state.forge_count_warned
+    or #state.file_order == state.forge_file_count
+  then
+    return
+  end
+  state.forge_count_warned = true
+  vim.notify(
+    string.format(
+      "Review Mode: %d files differ locally but the PR reports %d — the base ref may be stale (git fetch?)",
+      #state.file_order,
+      state.forge_file_count
+    ),
+    vim.log.levels.WARN
+  )
+end
+
 local function load_review_async(generation, opts)
   opts = opts or {}
   -- before the maps, not after: the name list makes files changed ahead of the
@@ -1493,18 +1518,7 @@ local function load_review_async(generation, opts)
     if #base >= 40 and base:match("^%x+$") then
       base = base:sub(1, 10)
     end
-    -- the forge's file count names the PR's own base: a disagreement means the
-    -- checkout's base ref has moved on since it was fetched
-    if state.forge_file_count and #state.file_order ~= state.forge_file_count then
-      vim.notify(
-        string.format(
-          "Review Mode: %d files differ locally but the PR reports %d — the base ref may be stale (git fetch?)",
-          #state.file_order,
-          state.forge_file_count
-        ),
-        vim.log.levels.WARN
-      )
-    end
+    warn_stale_base()
 
     vim.notify(
       string.format(
@@ -1588,6 +1602,7 @@ local function teardown()
   state.local_store = nil
   state.head_log_path = nil
   state.head_log_stamp = nil
+  viewed_state.flush()
   core.reset_review_data()
   diff.close_old_view()
   panel.close_panel({ confirm = false })
@@ -1760,6 +1775,7 @@ function M.start(opts)
     state.base = state.base or meta.baseRefName or "main"
     state.head = state.external_provider and meta.headRefOid or state.head or meta.headRefOid
     state.forge_file_count = meta.changedFiles
+    warn_stale_base()
     state.metadata_loaded = true
     if state.provider == "github" then
       github.remember_branch(root)
