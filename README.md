@@ -102,6 +102,27 @@ require("nvim-tree").setup({
 })
 ```
 
+To narrow the tree to the changed files, also hand `filters.custom` the
+plugin's predicate. It hides nothing while no filter is set or no review is
+running:
+
+```lua
+require("nvim-tree").setup({
+  filters = {
+    custom = function(path)
+      return require("review_mode.api").tree_hides(path)
+    end,
+  },
+})
+```
+
+Then `:ReviewModeTreeFilter [off|all|viewed|unviewed|commented]` (`<leader>rF`
+cycles off, all, unviewed, commented) shows only the changed files, the ones
+not viewed yet, the viewed ones, or the ones with an unresolved thread; a folder
+stays while anything inside it matches. Viewed files keep their `✓`. nvim-tree's
+own git-clean filter would hide everything here, since a review worktree is
+clean at the PR head.
+
 Unviewed changed files and closed parent folders are marked with `☐ N`, where
 `N` is the number of unviewed changed files under that node. Viewed files and
 closed folders are marked with `✓`; files and closed folders with unresolved
@@ -204,6 +225,8 @@ layer goes.
 | `<leader>rR` | start a new thread here, even over an existing one |
 | `<leader>rx` | resolve / unresolve the thread on this line |
 | `<leader>rf` | changed files: how much of each is reviewed, `+/-`, threads and how many are resolved, in color; the title shows the share reviewed and files left |
+| `<leader>rg` | grep the changed files only (`:ReviewModeGrep [all\|viewed\|unviewed\|commented]`) |
+| `<leader>rF` | cycle the nvim-tree filter: off, changed, unviewed, commented |
 | `<leader>rv` | toggle this file viewed |
 | `<leader>rh` | toggle the hunk under the cursor viewed |
 | `<leader>rd` / `<leader>rD` | base diff / diff layout — in either, unchanged lines are folds: `zR` / `zM` show and hide them, `zo` opens one |
@@ -441,6 +464,8 @@ api.is_changed_file(path) / api.is_changed_dir(path)
 api.is_viewed_file(path) / api.is_viewed_dir(path)
 api.unviewed_count(path) / api.unresolved_count(path) / api.comment_count(path)
 api.set_viewed(path, true)
+api.paths(filter)  --> changed files on disk matching "all"|"viewed"|"unviewed"|"commented"
+api.set_tree_filter(filter) / api.tree_filter() / api.tree_hides(path)  -- nvim-tree narrowing
 api.hunk_progress(path)  --> viewed, total hunks marked viewed; nil when hunks are not loaded, viewed tracking is off, or no path
 api.hunks(path, function(hunks) ... end)   -- lazy, so it takes a callback
 api.file_diff(path, function(diff, err) ... end)  -- the diff for one file, never blocking
@@ -838,6 +863,8 @@ vim.api.nvim_create_autocmd("User", {
 - `:ReviewModeViewedFeatureToggle` toggles viewed-state tracking on or off
 - `:ReviewModeCommentsToggle` toggles PR comments on or off
 - `:ReviewModeViewedList [all|viewed|unviewed]` opens a PR file list with diff stats; snacks.nvim and Telescope add a diff preview and toggle viewed state with `<Tab>`/`<C-t>`, cycle the sort with `<C-s>`, and filter with `is:`/`has:` qualifiers
+- `:ReviewModeGrep [all|viewed|unviewed|commented]` greps only those changed files with the picker's own grep (snacks.nvim, Telescope, or ripgrep into the quickfix list)
+- `:ReviewModeTreeFilter [off|all|viewed|unviewed|commented]` narrows nvim-tree to those changed files (see [nvim-tree Integration](#nvim-tree-integration))
 - `:PrViewedToggle` / `:PrViewedList` are aliases for `:ReviewModeViewedToggle` / `:ReviewModeViewedList`
 - `:ReviewModeViewedClear` clears viewed state for the current PR, on GitHub too when viewed sync is on
 - `:ReviewModeViewedSync` pulls viewed state from GitHub
@@ -1361,6 +1388,8 @@ require("review_mode").setup({
       ["<leader>rR"] = { "comment", mode = { "n", "v" } },
       ["<leader>rx"] = "toggle_resolve",
       ["<leader>rf"] = "list_viewed",
+      ["<leader>rg"] = "grep",
+      ["<leader>rF"] = "tree_filter",
       ["<leader>rv"] = "toggle_viewed",
       ["<leader>rh"] = "toggle_hunk_viewed",
       ["<leader>rd"] = "old_toggle",

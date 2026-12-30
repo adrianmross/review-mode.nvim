@@ -793,6 +793,98 @@ function M.list_viewed(filter)
   open_viewed_picker(filter)
 end
 
+-- Grep ------------------------------------------------------------------------
+
+local function grep_title(filter)
+  return filter == "all" and "Grep changed files" or string.format("Grep %s files", filter)
+end
+
+local function grep_snacks(paths, filter)
+  local picker = get_snacks_picker()
+  if not (picker and picker.grep) then
+    return false
+  end
+  picker.grep({ dirs = paths, cwd = api.root(), title = grep_title(filter) })
+  return true
+end
+
+local function grep_telescope(paths, filter)
+  local ok, builtin = pcall(require, "telescope.builtin")
+  if not ok then
+    return false
+  end
+  builtin.live_grep({ cwd = api.root(), search_dirs = paths, prompt_title = grep_title(filter) })
+  return true
+end
+
+-- no picker installed: ask for a pattern and fill the quickfix list
+local function grep_native(paths, filter)
+  if vim.fn.executable("rg") == 0 then
+    vim.notify("Review Mode: grep needs snacks.nvim, Telescope or ripgrep", vim.log.levels.WARN)
+    return
+  end
+  vim.ui.input({ prompt = grep_title(filter) .. ": " }, function(pattern)
+    if not pattern or pattern == "" then
+      return
+    end
+    local root = api.root()
+    local cmd = { "rg", "--vimgrep", "--smart-case", "--", pattern }
+    vim.list_extend(cmd, paths)
+    vim.system(cmd, { cwd = root, text = true }, function(result)
+      vim.schedule(function()
+        local lines = vim.split(result.stdout or "", "\n", { trimempty = true })
+        if #lines == 0 then
+          vim.notify("Review Mode: no matches", vim.log.levels.INFO)
+          return
+        end
+        -- rg prints paths relative to root, which need not be the cwd here
+        local absolute = vim.tbl_map(function(line)
+          return root .. "/" .. line
+        end, lines)
+        vim.fn.setqflist({}, " ", { title = grep_title(filter), lines = absolute, efm = "%f:%l:%c:%m" })
+        vim.cmd("copen")
+      end)
+    end)
+  end)
+end
+
+--- Search the contents of the changed files matching filter (all, viewed,
+--- unviewed or commented) with the configured picker's own grep.
+function M.grep(filter)
+  if not util.ensure_active() then
+    return
+  end
+
+  filter = vim.tbl_contains(api.file_filters, filter) and filter or "all"
+  local root = api.root()
+  local paths = vim.tbl_map(function(path)
+    return root .. "/" .. path
+  end, api.paths(filter))
+  if #paths == 0 then
+    vim.notify(string.format("Review Mode: no %s files to search", filter), vim.log.levels.INFO)
+    return
+  end
+
+  for _, provider in ipairs(picker_provider_order()) do
+    if provider == "native" then
+      grep_native(
+        vim.tbl_map(function(path)
+          return vim.fs.relpath(root, path)
+        end, paths),
+        filter
+      )
+      return
+    end
+    local ok, opened = pcall(provider == "snacks" and grep_snacks or grep_telescope, paths, filter)
+    if ok and opened then
+      return
+    end
+    if not ok then
+      notify_picker_error(provider, opened)
+    end
+  end
+end
+
 -- the bound key goes last, so the picker is also the key reference and typing
 -- "rx" finds the action behind <leader>rx
 local function action_item_label(item)

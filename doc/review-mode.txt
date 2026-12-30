@@ -88,6 +88,8 @@ stock Vim (see session.keys to change them):
         <leader>rf      changed files: reviewed share, +/-, threads and how
                         many are resolved; the title shows the share
                         reviewed and files left
+        <leader>rg      grep the changed files (:ReviewModeGrep)
+        <leader>rF      cycle the file tree filter (:ReviewModeTreeFilter)
         <leader>rv      toggle this file viewed
         <leader>rh      toggle the hunk under the cursor viewed
         <leader>rd      base diff (rD layout; zR / zM show / fold
@@ -145,6 +147,23 @@ window you opened yourself keeps its buffer. Closing the tab — or its last
 file window, tree and panel aside — ends the session, the same as
 |:ReviewModeStop|; mode.quit_confirm asks before a quit there ends it.
 The default "inplace" leaves your windows alone.
+
+                                                    *review-mode-tree-filter*
+To narrow nvim-tree to the changed files (|:ReviewModeTreeFilter|), hand its
+filters.custom the plugin's predicate. It hides nothing while no filter is set
+or no review is running, so the tree is unchanged the rest of the time: >lua
+
+    require("nvim-tree").setup({
+      filters = {
+        custom = function(path)
+          return require("review_mode.api").tree_hides(path)
+        end,
+      },
+    })
+<
+Do not use nvim-tree's git_clean filter for this: a review worktree sits clean
+at the PR head, so it would hide everything. Viewed files keep their marker
+inside the filter.
 
                                                       *review-mode-statusline*
 vim.g.review_mode is "mode", "session", or nil.
@@ -634,6 +653,24 @@ COMMANDS                                                *review-mode-commands*
         is:unresolved, is:resolved, has:ci-failure, with fzf syntax such as
         "is:unviewed !test".
 
+                                                           *:ReviewModeGrep*
+:ReviewModeGrep [all | viewed | unviewed | commented]
+        Search the contents of the changed files, and only those, with the
+        picker provider's own grep: snacks.nvim and Telescope get their live
+        grep limited to the files, plain Neovim asks for a pattern and fills
+        the quickfix list from ripgrep. The argument picks which changed files
+        (default all): viewed or unviewed ones, or ones with an unresolved
+        thread. Files the PR deleted are left out. Bound to <leader>rg.
+
+                                                      *:ReviewModeTreeFilter*
+:ReviewModeTreeFilter [off | all | viewed | unviewed | commented]
+        Narrow nvim-tree to the changed files (all), the ones not viewed yet,
+        the viewed ones, or the ones with an unresolved thread; a directory
+        stays while anything inside it matches. Without an argument it cycles
+        off, all, unviewed, commented. The filter ends with the review. Bound
+        to <leader>rF. It needs the nvim-tree wiring in
+        |review-mode-tree-filter|.
+
                                              *:PrViewedToggle* *:PrViewedList*
 :PrViewedToggle
 :PrViewedList [all | viewed | unviewed]
@@ -886,6 +923,8 @@ SETUP AND OPTIONS                    *review-mode-setup* *review-mode-options*
         ["<leader>rR"] = { "comment", mode = { "n", "v" } },
         ["<leader>rx"] = "toggle_resolve",
         ["<leader>rf"] = "list_viewed",
+        ["<leader>rg"] = "grep",
+        ["<leader>rF"] = "tree_filter",
         ["<leader>rv"] = "toggle_viewed",
         ["<leader>rh"] = "toggle_hunk_viewed",
         ["<leader>rd"] = "old_toggle",
@@ -1294,6 +1333,10 @@ Files and progress ~
   api.is_viewed_file(path) / api.is_viewed_dir(path)
   api.unviewed_count(path) / api.comment_count(path) /
   api.unresolved_count(path)  per-file or per-directory counts
+  api.paths(filter)           changed files on disk matching filter ("all",
+                              "viewed", "unviewed", "commented")
+  api.set_tree_filter(filter) / api.tree_filter() / api.tree_hides(path)
+                              narrow nvim-tree; see |review-mode-tree-filter|
   api.goto_file(path, line)   open a changed file at a line
   api.file_diff(path, cb)     the PR diff for one file, as text
   api.goto_next(kind) / api.goto_prev(kind)

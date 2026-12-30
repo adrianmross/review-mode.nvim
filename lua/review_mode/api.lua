@@ -337,6 +337,121 @@ function M.is_viewed_dir(path)
   return (totals.changed[path] or 0) > 0 and (totals.unviewed[path] or 0) == 0
 end
 
+-- File filters ----------------------------------------------------------------
+
+--- The names a file filter takes. "all" is every changed file.
+M.file_filters = { "all", "viewed", "unviewed", "commented" }
+
+local function valid_file_filter(filter)
+  return vim.tbl_contains(M.file_filters, filter)
+end
+
+-- "commented" is a file with an unresolved thread
+local function file_matches(path, filter)
+  if filter == "viewed" then
+    return state.viewed[path] == true
+  elseif filter == "unviewed" then
+    return state.viewed[path] ~= true
+  elseif filter == "commented" then
+    return unresolved_file_thread_count(path) > 0
+  end
+  return true
+end
+
+--- Paths (relative to |M.root|) of the changed files that exist in the review
+--- tree and match filter ("all" when nil), in reading order. A file the PR
+--- deleted is left out: there is nothing on disk to open or search.
+---@param filter? "all"|"viewed"|"unviewed"|"commented"
+---@return string[]
+function M.paths(filter)
+  filter = filter or "all"
+  if not valid_file_filter(filter) then
+    return {}
+  end
+
+  local out = {}
+  for _, path in ipairs(state.file_order) do
+    if state.files[path] ~= "D" and file_matches(path, filter) then
+      out[#out + 1] = path
+    end
+  end
+  return out
+end
+
+--- The filter narrowing the file tree to some changed files, or nil for none.
+---@return string?
+function M.tree_filter()
+  return state.tree_filter
+end
+
+--- Narrow nvim-tree to the changed files matching filter; nil or "off" shows the
+--- whole tree again. Needs M.tree_hides wired into nvim-tree's filters.custom
+--- (see |review-mode-tree-filter|). Returns false for an unknown filter.
+---@param filter? "off"|"all"|"viewed"|"unviewed"|"commented"
+---@return boolean
+function M.set_tree_filter(filter)
+  if filter == nil or filter == "" or filter == "off" then
+    filter = nil
+  elseif not valid_file_filter(filter) then
+    return false
+  end
+
+  state.tree_filter = filter
+  pcall(function()
+    require("nvim-tree.api").tree.reload()
+  end)
+  return true
+end
+
+local tree_real_root = {}
+
+--- nvim-tree's filters.custom predicate: true hides the node. It hides nothing
+--- while no tree filter is set or no review is running. A directory stays while
+--- anything inside it matches.
+---@param absolute_path string
+---@return boolean
+function M.tree_hides(absolute_path)
+  local filter = state.tree_filter
+  if not filter or not state.active or not state.root or not absolute_path then
+    return false
+  end
+
+  -- nvim-tree hands over real paths; the review root may reach the same
+  -- directory through a symlink (/var -> /private/var, a linked home)
+  local rel = vim.fs.relpath(state.root, absolute_path)
+  if not rel then
+    if tree_real_root.root ~= state.root then
+      tree_real_root = { root = state.root, real = vim.uv.fs_realpath(state.root) }
+    end
+    rel = tree_real_root.real and vim.fs.relpath(tree_real_root.real, absolute_path)
+  end
+  if not rel then
+    return false
+  end
+  if rel == "." then
+    return false
+  end
+
+  if state.files[rel] then
+    return not file_matches(rel, filter)
+  end
+
+  if state.dirs[rel] then
+    local totals = dir_totals()
+    local changed = totals.changed[rel] or 0
+    if filter == "viewed" then
+      return changed - (totals.unviewed[rel] or 0) == 0
+    elseif filter == "unviewed" then
+      return (totals.unviewed[rel] or 0) == 0
+    elseif filter == "commented" then
+      return (totals.unresolved[rel] or 0) == 0
+    end
+    return changed == 0
+  end
+
+  return true
+end
+
 function M.comment_count(path)
   return #(state.comments[path] or {})
 end
