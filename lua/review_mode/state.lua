@@ -214,6 +214,8 @@ local state = {
   -- the changed-file maps finished loading; the stale-base check needs it
   -- before file_order means anything
   files_loaded = false,
+  -- narrows nvim-tree to some changed files (api.set_tree_filter), nil for none
+  tree_filter = nil,
   files = {},
   -- per renamed (or copied) path, the path it had at the base
   renames = {},
@@ -581,6 +583,7 @@ function M.reset_review_data()
   state.conversation_loading = false
   state.conversation_loaded = false
   state.conversation_reload_queued = false
+  state.tree_filter = nil
   state.viewed = {}
   state.hunk_viewed = {}
   state.viewed_sync_queue = {}

@@ -12,6 +12,7 @@ local panel = require("review_mode.panel")
 
 -- panel entry points stay on the module root so keymaps and commands keep working
 M.list_viewed = picker.list_viewed
+M.grep = picker.grep
 M.actions = function()
   return picker.actions(M.action_items())
 end
@@ -1194,6 +1195,8 @@ local session_key_desc = {
   reply = "Review: reply to thread",
   toggle_resolve = "Review: resolve/unresolve thread",
   list_viewed = "Review: changed files",
+  grep = "Review: grep the changed files",
+  tree_filter = "Review: narrow the file tree to changed files",
   toggle_viewed = "Review: toggle file viewed",
   toggle_hunk_viewed = "Review: toggle hunk viewed",
   old_toggle = "Review: base diff",
@@ -2312,6 +2315,39 @@ function M.mark_viewed_next()
 end
 
 --- Toggle the hunk under the cursor (the last one starting at or above it).
+-- Narrow nvim-tree to the changed files (optionally by viewed state or open
+-- threads). No argument cycles off -> all -> unviewed -> commented -> off.
+function M.tree_filter(name)
+  if not util.ensure_active() then
+    return
+  end
+  if name == nil or name == "" then
+    M.cycle_tree_filter()
+    return
+  end
+  if not api.set_tree_filter(name) then
+    vim.notify("Review Mode: unknown tree filter " .. name, vim.log.levels.ERROR)
+    return
+  end
+  vim.notify("Review Mode: file tree " .. (api.tree_filter() or "off"), vim.log.levels.INFO)
+end
+
+function M.cycle_tree_filter()
+  local order = { "all", "unviewed", "commented" }
+  local current = api.tree_filter()
+  local next_filter
+  if current == nil then
+    next_filter = order[1]
+  else
+    for index, name in ipairs(order) do
+      if name == current then
+        next_filter = order[index + 1]
+      end
+    end
+  end
+  M.tree_filter(next_filter or "off")
+end
+
 function M.toggle_hunk_viewed()
   if not ensure_active() then
     return
@@ -3247,6 +3283,15 @@ function M.action_items()
     { category = "Suggest", label = "Commit trial suggestions, crediting reviewers", run = panel.commit_suggestions },
     -- Files --
     { category = "Files", label = "Changed files", run = M.list_viewed },
+    { category = "Files", label = "Grep changed files", run = M.grep },
+    {
+      category = "Files",
+      label = "Grep unviewed files",
+      run = function()
+        M.grep("unviewed")
+      end,
+    },
+    { category = "Files", label = "Cycle the file tree filter", run = M.cycle_tree_filter },
     { category = "Files", label = "Toggle file viewed", run = M.toggle_viewed },
     { category = "Files", label = "Toggle hunk viewed", run = M.toggle_hunk_viewed },
     { category = "Files", label = "Mark viewed, go to next unviewed", run = M.mark_viewed_next },
@@ -3605,6 +3650,24 @@ function M.setup(opts)
         return { "all", "viewed", "unviewed" }
       end,
       desc = "Open PR file picker by viewed state",
+    })
+    vim.api.nvim_create_user_command("ReviewModeGrep", function(command)
+      picker.grep(command.args ~= "" and command.args or "all")
+    end, {
+      nargs = "?",
+      complete = function()
+        return vim.deepcopy(api.file_filters)
+      end,
+      desc = "Grep the changed PR files",
+    })
+    vim.api.nvim_create_user_command("ReviewModeTreeFilter", function(command)
+      M.tree_filter(command.args)
+    end, {
+      nargs = "?",
+      complete = function()
+        return vim.list_extend({ "off" }, api.file_filters)
+      end,
+      desc = "Narrow nvim-tree to the changed PR files",
     })
     vim.api.nvim_create_user_command(
       "ReviewModeViewedNext",
