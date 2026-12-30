@@ -62,6 +62,20 @@ assert(hides(first) == false, "the changed-files filter hid a changed file")
 assert(hides("nowhere.txt") == true, "the changed-files filter kept an unchanged file")
 assert(api.tree_hides(root) == false, "the filter hid the root itself")
 
+-- nvim-tree reports real paths; the root may be a symlink to the same directory
+local linked = vim.fn.tempname()
+vim.uv.fs_symlink(vim.uv.fs_realpath(root), linked)
+core.state.root = linked
+assert(
+  api.tree_hides(vim.uv.fs_realpath(root) .. "/nowhere.txt") == true,
+  "tree_hides missed a path under a symlinked root"
+)
+assert(
+  api.tree_hides(vim.uv.fs_realpath(root) .. "/" .. first) == false,
+  "tree_hides hid a changed file under a symlinked root"
+)
+core.state.root = root
+
 api.set_viewed(first, true)
 assert(api.set_tree_filter("unviewed"))
 assert(hides(first) == true, "the unviewed filter kept a viewed file")

@@ -403,6 +403,8 @@ function M.set_tree_filter(filter)
   return true
 end
 
+local tree_real_root = {}
+
 --- nvim-tree's filters.custom predicate: true hides the node. It hides nothing
 --- while no tree filter is set or no review is running. A directory stays while
 --- anything inside it matches.
@@ -414,7 +416,15 @@ function M.tree_hides(absolute_path)
     return false
   end
 
+  -- nvim-tree hands over real paths; the review root may reach the same
+  -- directory through a symlink (/var -> /private/var, a linked home)
   local rel = vim.fs.relpath(state.root, absolute_path)
+  if not rel then
+    if tree_real_root.root ~= state.root then
+      tree_real_root = { root = state.root, real = vim.uv.fs_realpath(state.root) }
+    end
+    rel = tree_real_root.real and vim.fs.relpath(tree_real_root.real, absolute_path)
+  end
   if not rel then
     return false
   end
