@@ -304,8 +304,9 @@ GitHub until the draft is confirmed.
 The draft's winbar shows the keys you need (C-s post, C-p save as pending,
 q cancel); `?` in normal mode shows the rest.
 
-        <C-s>   post, after a prompt showing what will be sent (saves, when
-                editing a pending comment)
+        <C-s>   post, after a prompt showing what will be sent; when
+                editing a pending comment, saves back to pending without
+                asking — only posting (P, or submitting the review) asks
         :w      same as <C-s>
         <C-r>   quote the lines selected in the code window, with their path
                 and line numbers

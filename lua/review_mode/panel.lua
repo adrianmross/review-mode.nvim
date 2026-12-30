@@ -452,7 +452,7 @@ local function close_composer(how)
   -- not move the cursor anywhere
   local was_current = win ~= nil and win == vim.api.nvim_get_current_win()
   ui.composer_win, ui.composer_buf, ui.composer_source = nil, nil, nil
-  ui.composer_submit, ui.composer_prompt, ui.composer_pend = nil, nil, nil
+  ui.composer_submit, ui.composer_prompt, ui.composer_pend, ui.composer_confirm = nil, nil, nil, nil
   if win and vim.api.nvim_win_is_valid(win) then
     pcall(vim.api.nvim_win_close, win, true)
   elseif bufnr and vim.api.nvim_buf_is_valid(bufnr) then
@@ -589,20 +589,22 @@ function M.composer_submit()
     return
   end
 
-  local preview = body:match("([^\n]+)") or body
-  if #preview > 60 then
-    preview = preview:sub(1, 57) .. "..."
-  end
-  local extra = select(2, body:gsub("\n", ""))
-  local prompt = string.format(
-    "%s\n\n  %s%s\n",
-    ui.composer_prompt or "Post this to GitHub?",
-    preview,
-    extra > 0 and string.format("\n  (+%d more lines)", extra) or ""
-  )
+  if ui.composer_confirm then
+    local preview = body:match("([^\n]+)") or body
+    if #preview > 60 then
+      preview = preview:sub(1, 57) .. "..."
+    end
+    local extra = select(2, body:gsub("\n", ""))
+    local prompt = string.format(
+      "%s\n\n  %s%s\n",
+      ui.composer_prompt or "Post this to GitHub?",
+      preview,
+      extra > 0 and string.format("\n  (+%d more lines)", extra) or ""
+    )
 
-  if vim.fn.confirm(prompt, "&Post\n&Keep editing", 2) ~= 1 then
-    return
+    if vim.fn.confirm(prompt, "&Post\n&Keep editing", 2) ~= 1 then
+      return
+    end
   end
 
   close_composer("discard")
@@ -654,6 +656,7 @@ local function open_composer(opts)
   ui.composer_submit = opts.submit
   ui.composer_prompt = opts.prompt
   ui.composer_pend = opts.pend
+  ui.composer_confirm = opts.confirm ~= false
 
   vim.api.nvim_win_set_buf(ui.composer_win, bufnr)
   vim.bo[bufnr].buftype = "acwrite"
@@ -920,7 +923,8 @@ local function edit_comment(thread, comment, target)
       name = "edit",
       title = "Edit pending comment (not posted yet)",
       save_label = "C-s save",
-      prompt = "Save this pending comment? It is not posted until you submit the review.",
+      -- saving goes back to pending, so nothing to confirm: only posting asks
+      confirm = false,
       source = panel_source(thread, target),
       default = vim.split(comment.body or "", "\n", { plain = true }),
       submit = function(body)

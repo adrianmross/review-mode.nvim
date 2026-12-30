@@ -63,7 +63,9 @@ assert(has_line(lines, "Needs a test") and has_line(lines, "pending"), "draft is
 -- e and dd on a pending thread act on the draft, not on GitHub
 local panel = require("review_mode.panel")
 local confirm = vim.fn.confirm
+local confirms = 0
 vim.fn.confirm = function()
+  confirms = confirms + 1
   return 1
 end
 vim.cmd.edit("file.txt")
@@ -73,6 +75,7 @@ assert(vim.bo.filetype == "markdown", "edit did not open the composer on a pendi
 assert(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "Needs a test", "composer did not start from the draft body")
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { "Needs a regression test", "second line" })
 pr.composer_submit()
+assert(confirms == 0, "saving a pending edit asked to post")
 local edited
 for _, draft in ipairs(api.pending()) do
   if draft.start_line == 2 then
